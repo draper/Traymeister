@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Traymeister
+## Notes: Gathers addon minimap buttons into one tidy tray. One small button on the minimap edge opens it. /traymeister
+## Author: Ed Draper
+## Version: 0.1.1
+## SavedVariables: TraymeisterDB
+
+Traymeister.lua

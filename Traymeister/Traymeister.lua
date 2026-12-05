@@ -1,11 +1,11 @@
--- Button Tray 0.1.0
+-- Traymeister 0.1.1
 -- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
 -- compact tray. One small button on the minimap edge opens and closes the tray.
--- C_Timer only (no OnUpdate). Never opens the world map. Writes only to chat.
-local ADDON = "ButtonTray"
+-- C_Timer only (no per-frame scripts). Never opens the world map. Writes only to chat.
+local ADDON = "Traymeister"
 
 local BT = { collected = {}, order = {}, skipped = {}, internal = false }
-_G.ButtonTrayAddon = BT
+_G.TraymeisterAddon = BT
 
 local DEFAULTS = {
     enabled = true,
@@ -41,7 +41,7 @@ local PIN_PATTERNS = {
     "Pin$", "Pin[%u%d_]", "^Pin", "_Pin",
     "^QuestieFrame", "^HereBeDragons", "^HBD", "^HBDPins",
     "^QuestmeisterMinimapRoute", "^QuestmeisterNav", "^QuestmeisterPop", "^QuestmeisterDot",
-    "^ButtonTray",
+    "^Traymeister", "^ButtonTray",
 }
 local QM_BUTTON = "QuestmeisterMinimapButton"
 
@@ -55,7 +55,7 @@ local CELL, PAD, MAXCOLS = 36, 8, 10
 
 local function say(msg)
     if DEFAULT_CHAT_FRAME then
-        DEFAULT_CHAT_FRAME:AddMessage("|cff4dd9e6Button Tray:|r " .. tostring(msg))
+        DEFAULT_CHAT_FRAME:AddMessage("|cff4dd9e6Traymeister:|r " .. tostring(msg))
     end
 end
 
@@ -65,11 +65,29 @@ end
 
 local db
 
-local function initDB()
-    if type(ButtonTrayDB) ~= "table" then
-        ButtonTrayDB = {}
+local function copyValue(v)
+    if type(v) ~= "table" then
+        return v
     end
-    db = ButtonTrayDB
+    local out = {}
+    for k, x in pairs(v) do
+        out[k] = copyValue(x)
+    end
+    return out
+end
+
+local function initDB()
+    if type(TraymeisterDB) ~= "table" then
+        TraymeisterDB = {}
+        -- first load: carry over settings from the earlier name, if its saved variables are present
+        local old = rawget(_G, "ButtonTrayDB")
+        if type(old) == "table" then
+            for k, v in pairs(old) do
+                TraymeisterDB[k] = copyValue(v)
+            end
+        end
+    end
+    db = TraymeisterDB
     for k, v in pairs(DEFAULTS) do
         if db[k] == nil then
             if type(v) == "table" then
@@ -482,7 +500,7 @@ end
 
 local function tooltip(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:AddLine("Button Tray", TEAL[1], TEAL[2], TEAL[3])
+    GameTooltip:AddLine("Traymeister", TEAL[1], TEAL[2], TEAL[3])
     local n = 0
     for _ in pairs(BT.collected) do
         n = n + 1
@@ -513,7 +531,7 @@ local function buildFrames()
     if BT.tray then
         return
     end
-    local tray = CreateFrame("Frame", "ButtonTrayFrame", UIParent)
+    local tray = CreateFrame("Frame", "TraymeisterFrame", UIParent)
     tray:SetSize(PAD * 2 + 3 * CELL, PAD * 2 + CELL)
     tray:SetFrameStrata("DIALOG")
     tray:SetClampedToScreen(true)
@@ -539,10 +557,10 @@ local function buildFrames()
     -- Escape closes it
     local special = rawget(_G, "UISpecialFrames")
     if type(special) == "table" then
-        table.insert(special, "ButtonTrayFrame")
+        table.insert(special, "TraymeisterFrame")
     end
 
-    local t = CreateFrame("Button", "ButtonTrayToggle", Minimap)
+    local t = CreateFrame("Button", "TraymeisterToggle", Minimap)
     t:SetSize(31, 31)
     t:SetFrameStrata("MEDIUM")
     t:SetFrameLevel(8)
@@ -684,9 +702,9 @@ local function slash(msg)
     elseif cmd == "skip" or cmd == "keep" then
         local name, many = resolve(rest)
         if not name then
-            say(rest == "" and ("usage: /buttontray " .. cmd .. " <button name>") or
+            say(rest == "" and ("usage: /traymeister " .. cmd .. " <button name>") or
                 (many and many > 1) and ("more than one match for '" .. rest .. "'; type more of the name.") or
-                ("no button named '" .. rest .. "'. Try /buttontray list."))
+                ("no button named '" .. rest .. "'. Try /traymeister list."))
             return
         end
         db.exclude[name] = "user"
@@ -697,7 +715,7 @@ local function slash(msg)
     elseif cmd == "take" then
         local name = resolve(rest)
         if not name then
-            say("usage: /buttontray take <button name>")
+            say("usage: /traymeister take <button name>")
             return
         end
         db.exclude[name] = nil
@@ -719,7 +737,7 @@ local function slash(msg)
         updateTogglePosition()
         say("tray button moved back to the lower left of the ring.")
     else
-        say("/buttontray on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | reset")
+        say("/traymeister on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | reset")
         say("skip and keep leave a button on the ring; take puts it back in the tray.")
     end
 end
@@ -733,8 +751,9 @@ ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON then
         initDB()
-        SLASH_BUTTONTRAY1 = "/buttontray"
-        SlashCmdList["BUTTONTRAY"] = slash
+        SLASH_TRAYMEISTER1 = "/traymeister"
+        SLASH_TRAYMEISTER2 = "/buttontray"      -- quiet alias for older notes
+        SlashCmdList["TRAYMEISTER"] = slash
     elseif event == "PLAYER_ENTERING_WORLD" then
         if not db then
             return

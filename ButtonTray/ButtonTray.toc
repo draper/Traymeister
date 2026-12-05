@@ -1,8 +1,0 @@
-## Interface: 16001
-## Title: Button Tray
-## Notes: Gathers addon minimap buttons into one tidy tray. One small button on the minimap edge opens it. /buttontray
-## Author: Ed Draper
-## Version: 0.1.0
-## SavedVariables: ButtonTrayDB
-
-ButtonTray.lua
