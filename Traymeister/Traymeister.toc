@@ -2,7 +2,7 @@
 ## Title: Traymeister
 ## Notes: Gathers addon minimap buttons into one tidy tray. One small button on the minimap edge opens it. /traymeister
 ## Author: Ed Draper
-## Version: 0.1.5
+## Version: 0.2.0
 ## SavedVariables: TraymeisterDB
 
 Traymeister.lua
