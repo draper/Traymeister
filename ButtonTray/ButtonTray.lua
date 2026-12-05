@@ -1,0 +1,750 @@
+-- Button Tray 0.1.0
+-- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
+-- compact tray. One small button on the minimap edge opens and closes the tray.
+-- C_Timer only (no OnUpdate). Never opens the world map. Writes only to chat.
+local ADDON = "ButtonTray"
+
+local BT = { collected = {}, order = {}, skipped = {}, internal = false }
+_G.ButtonTrayAddon = BT
+
+local DEFAULTS = {
+    enabled = true,
+    angle = 225,      -- degrees around the minimap ring
+    cols = 5,
+    exclude = {},     -- name -> "default" | "user": buttons that stay on the ring
+    seed = 0,
+}
+local SEED_VERSION = 1
+
+-- Blizzard minimap pieces (exact names). Never collected.
+local BLIZZARD = {
+    "MinimapCluster", "Minimap", "MinimapBackdrop", "MinimapBorder", "MinimapBorderTop",
+    "MinimapZoomIn", "MinimapZoomOut", "MinimapZoneTextButton", "MinimapZoneText",
+    "MinimapToggleButton", "MinimapNorthTag", "MinimapCompassTexture", "MinimapPing",
+    "MiniMapTracking", "MiniMapTrackingButton", "MiniMapTrackingFrame", "MiniMapTrackingIcon",
+    "MiniMapMailFrame", "MiniMapMailIcon", "MiniMapMailBorder",
+    "MiniMapBattlefieldFrame", "MiniMapBattlefieldIcon", "MiniMapBattlefieldBorder",
+    "MiniMapLFGFrame", "MiniMapLFGFrameBorder", "MiniMapLFGFrameIcon",
+    "MiniMapWorldMapButton", "MiniMapVoiceChatFrame", "MiniMapRecordingButton",
+    "MiniMapInstanceDifficulty", "MiniMapChallengeMode", "MiniMapMailIconTexture",
+    "GameTimeFrame", "GameTimeCalendarInvitesTexture", "TimeManagerClockButton",
+    "TimeManagerClockTicker", "TimeManagerFrame",
+    "QueueStatusButton", "QueueStatusMinimapButton", "QueueStatusFrame",
+    "GarrisonLandingPageMinimapButton", "ExpansionLandingPageMinimapButton",
+    "AddonCompartmentFrame", "HybridMinimap", "MinimapPOIFrame",
+    "MiniMapTrackingButtonBorder", "MinimapCompassFrame", "MinimapZoneTextFrame",
+    "LFGMinimapFrame", "LFDMinimapButton", "BattlefieldMinimap",
+}
+
+-- Name patterns that mark map pins, nav dots and other non-buttons. Case-sensitive.
+local PIN_PATTERNS = {
+    "Pin$", "Pin[%u%d_]", "^Pin", "_Pin",
+    "^QuestieFrame", "^HereBeDragons", "^HBD", "^HBDPins",
+    "^QuestmeisterMinimapRoute", "^QuestmeisterNav", "^QuestmeisterPop", "^QuestmeisterDot",
+    "^ButtonTray",
+}
+local QM_BUTTON = "QuestmeisterMinimapButton"
+
+-- Palette copied from Questmeister's dark panels.
+local BACK = { 0.043, 0.059, 0.078, 0.97 }
+local EDGE = { 0.17, 0.24, 0.29, 1 }
+local TEAL = { 0.30, 0.85, 0.90, 1 }
+local GOLD = { 0.90, 0.76, 0.36 }
+
+local CELL, PAD, MAXCOLS = 36, 8, 10
+
+local function say(msg)
+    if DEFAULT_CHAT_FRAME then
+        DEFAULT_CHAT_FRAME:AddMessage("|cff4dd9e6Button Tray:|r " .. tostring(msg))
+    end
+end
+
+local function lower(s)
+    return string.lower(tostring(s or ""))
+end
+
+local db
+
+local function initDB()
+    if type(ButtonTrayDB) ~= "table" then
+        ButtonTrayDB = {}
+    end
+    db = ButtonTrayDB
+    for k, v in pairs(DEFAULTS) do
+        if db[k] == nil then
+            if type(v) == "table" then
+                db[k] = {}
+            else
+                db[k] = v
+            end
+        end
+    end
+    if type(db.exclude) ~= "table" then
+        db.exclude = {}
+    end
+    if (db.seed or 0) < SEED_VERSION then
+        for _, n in ipairs(BLIZZARD) do
+            if db.exclude[n] == nil then
+                db.exclude[n] = "default"
+            end
+        end
+        db.seed = SEED_VERSION
+    end
+    db.cols = math.max(2, math.min(MAXCOLS, math.floor(tonumber(db.cols) or 5)))
+end
+
+----------------------------------------------------------------------
+-- Candidate test
+----------------------------------------------------------------------
+local function pinName(name)
+    for _, p in ipairs(PIN_PATTERNS) do
+        if string.match(name, p) then
+            return true
+        end
+    end
+    if string.match(name, "^Questmeister") and name ~= QM_BUTTON then
+        return true
+    end
+    return false
+end
+
+-- Returns true, or false plus the reason it was left alone.
+local function isCandidate(obj, name)
+    if obj == BT.toggle or obj == BT.tray then
+        return false, "own frame"
+    end
+    if db.exclude[name] then
+        return false, (db.exclude[name] == "user") and "skipped by you" or "Blizzard frame"
+    end
+    local okType, otype = pcall(obj.GetObjectType, obj)
+    if not okType or otype ~= "Button" then
+        return false, "not a Button"
+    end
+    if pinName(name) then
+        return false, "map pin or nav dot"
+    end
+    if string.match(name, "^LibDBIcon10_") then
+        return true
+    end
+    local w, h = obj:GetWidth(), obj:GetHeight()
+    if not w or not h or w < 14 or h < 14 or w > 64 or h > 64 then
+        return false, "wrong size"
+    end
+    local okS, click = pcall(obj.GetScript, obj, "OnClick")
+    local okU, up = pcall(obj.GetScript, obj, "OnMouseUp")
+    local okD, down = pcall(obj.GetScript, obj, "OnMouseDown")
+    if not ((okS and click) or (okU and up) or (okD and down)) then
+        return false, "no click handler"
+    end
+    return true
+end
+
+----------------------------------------------------------------------
+-- Adopt and release
+----------------------------------------------------------------------
+-- A pristine Button gives the stock methods, whatever an addon did to its own copy.
+local REF
+local function realMethod(_, method)
+    if not REF then
+        REF = CreateFrame("Button", nil, UIParent)
+        REF:Hide()
+    end
+    return REF[method]
+end
+
+local function noop() end
+
+local function adopt(btn, name)
+    if BT.collected[name] and BT.collected[name].btn == btn then
+        return
+    end
+    local rec = { btn = btn, name = name, points = {} }
+    rec.parent = btn:GetParent()
+    for i = 1, btn:GetNumPoints() do
+        local point, rel, relPoint, x, y = btn:GetPoint(i)
+        rec.points[i] = { point, rel, relPoint, x, y }
+    end
+    rec.scale = btn:GetScale()
+    rec.level = btn:GetFrameLevel()
+    rec.strata = btn:GetFrameStrata()
+    rec.ownSetPoint = rawget(btn, "SetPoint")
+    rec.ownClear = rawget(btn, "ClearAllPoints")
+    rec.ownSetParent = rawget(btn, "SetParent")
+    rec.realSetPoint = realMethod(btn, "SetPoint")
+    rec.realClear = realMethod(btn, "ClearAllPoints")
+    rec.realSetParent = realMethod(btn, "SetParent")
+    rec.dragStart = btn:GetScript("OnDragStart")
+    rec.dragStop = btn:GetScript("OnDragStop")
+
+    -- The addon can no longer move it back: its own calls are dropped while it is in the tray.
+    btn.SetPoint = function(self, ...)
+        if BT.internal then
+            return rec.realSetPoint(self, ...)
+        end
+    end
+    btn.ClearAllPoints = function(self, ...)
+        if BT.internal then
+            return rec.realClear(self, ...)
+        end
+    end
+    btn.SetParent = function(self, ...)
+        if BT.internal then
+            return rec.realSetParent(self, ...)
+        end
+    end
+    -- No dragging around the ring while it lives in the tray.
+    if rec.dragStart then
+        btn:SetScript("OnDragStart", noop)
+    end
+    if rec.dragStop then
+        btn:SetScript("OnDragStop", noop)
+    end
+
+    BT.internal = true
+    rec.realSetParent(btn, BT.tray)
+    BT.internal = false
+    btn:SetFrameStrata(BT.tray:GetFrameStrata())
+    btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
+    local w, h = btn:GetWidth() or 31, btn:GetHeight() or 31
+    local big = math.max(w, h)
+    rec.fit = (big > 40) and (34 / big) or nil
+    BT.collected[name] = rec
+    BT.skipped[name] = nil
+end
+
+local function release(name)
+    local rec = BT.collected[name]
+    if not rec then
+        return
+    end
+    local btn = rec.btn
+    btn.SetPoint = rec.ownSetPoint
+    btn.ClearAllPoints = rec.ownClear
+    btn.SetParent = rec.ownSetParent
+    if rec.dragStart then
+        btn:SetScript("OnDragStart", rec.dragStart)
+    end
+    if rec.dragStop then
+        btn:SetScript("OnDragStop", rec.dragStop)
+    end
+    BT.internal = true
+    rec.realSetParent(btn, rec.parent)
+    rec.realClear(btn)
+    for _, p in ipairs(rec.points) do
+        pcall(rec.realSetPoint, btn, p[1], p[2], p[3], p[4], p[5])
+    end
+    BT.internal = false
+    btn:SetScale(rec.scale or 1)
+    btn:SetFrameStrata(rec.strata or "MEDIUM")
+    btn:SetFrameLevel(rec.level or 8)
+    BT.collected[name] = nil
+end
+
+----------------------------------------------------------------------
+-- Layout
+----------------------------------------------------------------------
+local function sortedNames()
+    local names = {}
+    for n in pairs(BT.collected) do
+        names[#names + 1] = n
+    end
+    table.sort(names, function(a, b)
+        return lower(a) < lower(b)
+    end)
+    return names
+end
+
+function BT.Layout()
+    local tray = BT.tray
+    if not tray then
+        return
+    end
+    local cols = db.cols
+    local shown = {}
+    for _, n in ipairs(sortedNames()) do
+        local rec = BT.collected[n]
+        if rec.btn:IsShown() then
+            shown[#shown + 1] = rec
+        end
+    end
+    local count = #shown
+    local usedCols = math.max(1, math.min(cols, count))
+    local rows = math.max(1, math.ceil(count / cols))
+    tray:SetSize(PAD * 2 + usedCols * CELL, PAD * 2 + rows * CELL)
+    if count == 0 then
+        tray:SetSize(PAD * 2 + 3 * CELL, PAD * 2 + CELL)
+    end
+    tray.empty:SetShown(count == 0)
+    for i, rec in ipairs(shown) do
+        local c = (i - 1) % cols
+        local r = math.floor((i - 1) / cols)
+        local x = PAD + c * CELL + CELL / 2
+        local y = -(PAD + r * CELL + CELL / 2)
+        local s = rec.fit or 1
+        rec.btn:SetScale(rec.fit or rec.scale or 1)
+        BT.internal = true
+        rec.realClear(rec.btn)
+        rec.realSetPoint(rec.btn, "CENTER", tray, "TOPLEFT", x / s, y / s)
+        BT.internal = false
+    end
+end
+
+function BT.PlaceTray()
+    local tray, mm = BT.tray, Minimap
+    if not (tray and mm) then
+        return
+    end
+    local cx = mm:GetCenter()
+    local screenW = UIParent:GetWidth()
+    tray:ClearAllPoints()
+    if cx and cx > screenW / 2 then
+        tray:SetPoint("TOPRIGHT", mm, "TOPLEFT", -10, 0)
+    else
+        tray:SetPoint("TOPLEFT", mm, "TOPRIGHT", 10, 0)
+    end
+end
+
+function BT.Open()
+    if not BT.tray then
+        return
+    end
+    BT.PlaceTray()
+    BT.Layout()
+    BT.tray:Show()
+end
+
+function BT.Close()
+    if BT.tray then
+        BT.tray:Hide()
+    end
+end
+
+function BT.Toggle()
+    if BT.tray and BT.tray:IsShown() then
+        BT.Close()
+    else
+        BT.Open()
+    end
+end
+
+----------------------------------------------------------------------
+-- Collection
+----------------------------------------------------------------------
+local function consider(obj, found)
+    local ok, name = pcall(obj.GetName, obj)
+    if not ok or type(name) ~= "string" or name == "" then
+        return
+    end
+    local good, why = isCandidate(obj, name)
+    if good then
+        found[name] = obj
+    elseif BT.collected[name] == nil then
+        BT.skipped[name] = why or "skipped"
+    end
+end
+
+local function scanParent(parent, found)
+    if not (parent and parent.GetChildren) then
+        return
+    end
+    local kids = { parent:GetChildren() }
+    for i = 1, #kids do
+        consider(kids[i], found)
+    end
+end
+
+function BT.Collect()
+    if not (db and db.enabled and BT.tray) then
+        return
+    end
+    local found = {}
+    scanParent(Minimap, found)
+    scanParent(MinimapBackdrop, found)
+    -- LibDBIcon buttons that an addon parented somewhere else
+    local LS = rawget(_G, "LibStub")
+    if type(LS) == "table" and type(LS.GetLibrary) == "function" then
+        local okL, lib = pcall(LS.GetLibrary, LS, "LibDBIcon-1.0", true)
+        if okL and type(lib) == "table" and type(lib.GetButtonList) == "function" then
+            local okB, list = pcall(lib.GetButtonList, lib)
+            if okB and type(list) == "table" then
+                for _, n in ipairs(list) do
+                    local obj = rawget(_G, "LibDBIcon10_" .. tostring(n))
+                    if type(obj) == "table" and obj.GetObjectType then
+                        consider(obj, found)
+                    end
+                end
+            end
+        end
+    end
+    local added = 0
+    for name, obj in pairs(found) do
+        if not BT.collected[name] then
+            local ok, err = pcall(adopt, obj, name)
+            if ok then
+                added = added + 1
+            else
+                BT.skipped[name] = "error: " .. tostring(err)
+            end
+        end
+    end
+    BT.Layout()
+    return added
+end
+
+local function hookLibCreated()
+    if BT.libHooked then
+        return
+    end
+    local LS = rawget(_G, "LibStub")
+    if type(LS) ~= "table" or type(LS.GetLibrary) ~= "function" then
+        return
+    end
+    local okL, lib = pcall(LS.GetLibrary, LS, "LibDBIcon-1.0", true)
+    if okL and type(lib) == "table" and type(lib.callbacks) == "table" and type(lib.callbacks.RegisterCallback) == "function" then
+        local ok = pcall(lib.callbacks.RegisterCallback, lib.callbacks, BT, "LibDBIcon_IconCreated", function()
+            C_Timer.After(0.6, BT.Collect)
+        end)
+        BT.libHooked = ok
+    end
+end
+
+function BT.ReleaseAll()
+    for _, n in ipairs(sortedNames()) do
+        release(n)
+    end
+end
+
+function BT.Passes()
+    hookLibCreated()
+    C_Timer.After(3, function()
+        hookLibCreated()
+        BT.Collect()
+    end)
+    C_Timer.After(9, BT.Collect)
+    C_Timer.After(20, BT.Collect)
+end
+
+----------------------------------------------------------------------
+-- Frames
+----------------------------------------------------------------------
+local function updateTogglePosition()
+    local t = BT.toggle
+    if not (t and Minimap) then
+        return
+    end
+    local a = math.rad(db.angle or 225)
+    local r = Minimap:GetWidth() / 2 + 4
+    local x, y = math.cos(a) * r, math.sin(a) * r
+    local shape = type(GetMinimapShape) == "function" and GetMinimapShape() or "ROUND"
+    if shape == "SQUARE" then
+        local half = Minimap:GetWidth() / 2 + 4
+        local m = math.max(math.abs(math.cos(a)), math.abs(math.sin(a)))
+        x, y = math.cos(a) / m * half, math.sin(a) / m * half
+    end
+    t:ClearAllPoints()
+    t:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
+local function angleFromCursor()
+    local cx, cy = GetCursorPosition()
+    local s = Minimap:GetEffectiveScale()
+    local mx, my = Minimap:GetCenter()
+    if not (mx and my and s and s > 0) then
+        return nil
+    end
+    local atan = math.atan2 or math.atan
+    return math.deg(atan(cy / s - my, cx / s - mx))
+end
+
+local function followStep()
+    local a = angleFromCursor()
+    if a then
+        db.angle = a % 360
+        updateTogglePosition()
+    end
+end
+
+local function startFollow(mode)
+    if BT.ticker then
+        BT.ticker:Cancel()
+    end
+    BT.following = mode
+    BT.ticker = C_Timer.NewTicker(0.03, followStep)
+end
+
+local function stopFollow()
+    if BT.ticker then
+        BT.ticker:Cancel()
+        BT.ticker = nil
+    end
+    BT.following = nil
+end
+
+local function tooltip(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Button Tray", TEAL[1], TEAL[2], TEAL[3])
+    local n = 0
+    for _ in pairs(BT.collected) do
+        n = n + 1
+    end
+    GameTooltip:AddLine(n .. " addon button" .. (n == 1 and "" or "s") .. " collected", 1, 1, 1)
+    GameTooltip:AddLine("Click: open or close the tray", 0.7, 0.75, 0.8)
+    GameTooltip:AddLine("Right-click, then click again: move it around the ring", 0.7, 0.75, 0.8)
+    GameTooltip:AddLine("Drag: move it around the ring", 0.7, 0.75, 0.8)
+    GameTooltip:Show()
+end
+
+local function setBackdrop(f)
+    f.edge = f:CreateTexture(nil, "BACKGROUND", nil, 0)
+    f.edge:SetAllPoints(f)
+    f.edge:SetColorTexture(EDGE[1], EDGE[2], EDGE[3], EDGE[4])
+    f.back = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+    f.back:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    f.back:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -1, 1)
+    f.back:SetColorTexture(BACK[1], BACK[2], BACK[3], BACK[4])
+    f.accent = f:CreateTexture(nil, "BORDER")
+    f.accent:SetPoint("TOPLEFT", f, "TOPLEFT", 1, -1)
+    f.accent:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 1, 1)
+    f.accent:SetWidth(2)
+    f.accent:SetColorTexture(TEAL[1], TEAL[2], TEAL[3], 1)
+end
+
+local function buildFrames()
+    if BT.tray then
+        return
+    end
+    local tray = CreateFrame("Frame", "ButtonTrayFrame", UIParent)
+    tray:SetSize(PAD * 2 + 3 * CELL, PAD * 2 + CELL)
+    tray:SetFrameStrata("DIALOG")
+    tray:SetClampedToScreen(true)
+    tray:EnableMouse(true)
+    setBackdrop(tray)
+    tray.empty = tray:CreateFontString(nil, "OVERLAY")
+    tray.empty:SetFont("Fonts\\FRIZQT__.TTF", 11, "")
+    tray.empty:SetPoint("CENTER", tray, "CENTER", 0, 0)
+    tray.empty:SetTextColor(0.6, 0.66, 0.72)
+    tray.empty:SetText("No addon buttons")
+    tray:Hide()
+    tray:SetScript("OnHide", function()
+        if BT.toggle then
+            BT.toggle.glyphOpen:SetShown(false)
+        end
+    end)
+    tray:SetScript("OnShow", function()
+        if BT.toggle then
+            BT.toggle.glyphOpen:SetShown(true)
+        end
+    end)
+    BT.tray = tray
+    -- Escape closes it
+    local special = rawget(_G, "UISpecialFrames")
+    if type(special) == "table" then
+        table.insert(special, "ButtonTrayFrame")
+    end
+
+    local t = CreateFrame("Button", "ButtonTrayToggle", Minimap)
+    t:SetSize(31, 31)
+    t:SetFrameStrata("MEDIUM")
+    t:SetFrameLevel(8)
+    t:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    t:RegisterForDrag("LeftButton")
+    t.disc = t:CreateTexture(nil, "BACKGROUND")
+    t.disc:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    t.disc:SetSize(21, 21)
+    t.disc:SetPoint("TOPLEFT", t, "TOPLEFT", 7, -5)
+    t.disc:SetVertexColor(BACK[1] * 2, BACK[2] * 2, BACK[3] * 2, 1)
+    t.ring = t:CreateTexture(nil, "OVERLAY")
+    t.ring:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    t.ring:SetSize(53, 53)
+    t.ring:SetPoint("TOPLEFT", t, "TOPLEFT", 0, 0)
+    t.ring:SetVertexColor(0.55, 0.75, 0.8)
+    -- four-dot grid glyph
+    t.dots = {}
+    for i = 0, 3 do
+        local d = t:CreateTexture(nil, "ARTWORK")
+        d:SetSize(5, 5)
+        d:SetPoint("CENTER", t, "CENTER", -5.5 + (i % 2) * 7 + 0.5, 5.5 - math.floor(i / 2) * 7 - 0.5)
+        d:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 1)
+        t.dots[#t.dots + 1] = d
+    end
+    t.glyphOpen = t:CreateTexture(nil, "ARTWORK", nil, 2)
+    t.glyphOpen:SetSize(21, 21)
+    t.glyphOpen:SetPoint("TOPLEFT", t, "TOPLEFT", 7, -5)
+    t.glyphOpen:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    t.glyphOpen:SetVertexColor(TEAL[1], TEAL[2], TEAL[3], 0.18)
+    t.glyphOpen:Hide()
+    t.hl = t:CreateTexture(nil, "HIGHLIGHT")
+    t.hl:SetTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    t.hl:SetBlendMode("ADD")
+    t.hl:SetAllPoints(t)
+    t:SetScript("OnClick", function(_, button)
+        if BT.following then
+            stopFollow()
+            return
+        end
+        if button == "RightButton" then
+            startFollow("click")
+        else
+            BT.Toggle()
+        end
+    end)
+    t:SetScript("OnDragStart", function()
+        GameTooltip:Hide()
+        startFollow("drag")
+    end)
+    t:SetScript("OnDragStop", stopFollow)
+    t:SetScript("OnEnter", tooltip)
+    t:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    t:SetScript("OnHide", stopFollow)
+    BT.toggle = t
+    updateTogglePosition()
+end
+
+----------------------------------------------------------------------
+-- Enable and disable
+----------------------------------------------------------------------
+function BT.SetEnabled(on)
+    db.enabled = on and true or false
+    if on then
+        BT.toggle:Show()
+        BT.Collect()
+        BT.Passes()
+    else
+        BT.Close()
+        BT.ReleaseAll()
+        BT.toggle:Hide()
+    end
+end
+
+----------------------------------------------------------------------
+-- Slash command
+----------------------------------------------------------------------
+local function resolve(arg)
+    arg = lower(arg)
+    if arg == "" then
+        return nil
+    end
+    local pool = {}
+    for n in pairs(BT.collected) do
+        pool[n] = true
+    end
+    for n in pairs(BT.skipped) do
+        pool[n] = true
+    end
+    for n in pairs(db.exclude) do
+        pool[n] = true
+    end
+    local esc = string.gsub(arg, "%W", "%%%0")
+    local partial
+    local count = 0
+    for n in pairs(pool) do
+        if lower(n) == arg then
+            return n
+        end
+        if string.match(lower(n), esc) then
+            partial = n
+            count = count + 1
+        end
+    end
+    if count == 1 then
+        return partial
+    end
+    return nil, count
+end
+
+local function joined(t)
+    table.sort(t, function(a, b)
+        return lower(a) < lower(b)
+    end)
+    return #t > 0 and table.concat(t, ", ") or "none"
+end
+
+local function slash(msg)
+    msg = tostring(msg or "")
+    local cmd, rest = string.match(msg, "^%s*(%S*)%s*(.-)%s*$")
+    cmd = lower(cmd)
+    if cmd == "on" then
+        BT.SetEnabled(true)
+        say("on")
+    elseif cmd == "off" then
+        BT.SetEnabled(false)
+        say("off. Buttons are back on the minimap ring.")
+    elseif cmd == "list" then
+        local got, left = {}, {}
+        for n in pairs(BT.collected) do
+            got[#got + 1] = n
+        end
+        for n, why in pairs(BT.skipped) do
+            left[#left + 1] = n .. " (" .. why .. ")"
+        end
+        say("collected (" .. #got .. "): " .. joined(got))
+        say("left on the ring (" .. #left .. "): " .. joined(left))
+    elseif cmd == "skip" or cmd == "keep" then
+        local name, many = resolve(rest)
+        if not name then
+            say(rest == "" and ("usage: /buttontray " .. cmd .. " <button name>") or
+                (many and many > 1) and ("more than one match for '" .. rest .. "'; type more of the name.") or
+                ("no button named '" .. rest .. "'. Try /buttontray list."))
+            return
+        end
+        db.exclude[name] = "user"
+        release(name)
+        BT.skipped[name] = "skipped by you"
+        BT.Layout()
+        say(name .. " stays on the ring.")
+    elseif cmd == "take" then
+        local name = resolve(rest)
+        if not name then
+            say("usage: /buttontray take <button name>")
+            return
+        end
+        db.exclude[name] = nil
+        BT.skipped[name] = nil
+        BT.Collect()
+        say(name .. " goes back in the tray.")
+    elseif cmd == "rescan" then
+        BT.Collect()
+        say("scanned.")
+    elseif cmd == "cols" then
+        local n = tonumber(rest)
+        if n then
+            db.cols = math.max(2, math.min(MAXCOLS, math.floor(n)))
+            BT.Layout()
+        end
+        say("tray columns: " .. db.cols)
+    elseif cmd == "reset" then
+        db.angle = 225
+        updateTogglePosition()
+        say("tray button moved back to the lower left of the ring.")
+    else
+        say("/buttontray on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | reset")
+        say("skip and keep leave a button on the ring; take puts it back in the tray.")
+    end
+end
+
+----------------------------------------------------------------------
+-- Events
+----------------------------------------------------------------------
+local ev = CreateFrame("Frame")
+ev:RegisterEvent("ADDON_LOADED")
+ev:RegisterEvent("PLAYER_ENTERING_WORLD")
+ev:SetScript("OnEvent", function(_, event, arg1)
+    if event == "ADDON_LOADED" and arg1 == ADDON then
+        initDB()
+        SLASH_BUTTONTRAY1 = "/buttontray"
+        SlashCmdList["BUTTONTRAY"] = slash
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        if not db then
+            return
+        end
+        buildFrames()
+        if db.enabled then
+            BT.toggle:Show()
+            BT.Passes()
+        else
+            BT.toggle:Hide()
+        end
+    end
+end)
