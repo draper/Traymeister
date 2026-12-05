@@ -1,9 +1,9 @@
--- Traymeister 0.1.4
+-- Traymeister 0.1.5
 -- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. Writes only to chat.
 local ADDON = "Traymeister"
-local VERSION = "0.1.4"
+local VERSION = "0.1.5"
 
 local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false }
 _G.TraymeisterAddon = BT
@@ -202,14 +202,51 @@ end
 
 local function noop() end
 
+local function strataIsFixed(btn)
+    if not (btn and type(btn.IsFrameStrataFixed) == "function") then
+        return false
+    end
+    local ok, v = pcall(btn.IsFrameStrataFixed, btn)
+    return ok and v and true or false
+end
+
+local function levelIsFixed(btn)
+    if not (btn and type(btn.IsFrameLevelFixed) == "function") then
+        return false
+    end
+    local ok, v = pcall(btn.IsFrameLevelFixed, btn)
+    return ok and v and true or false
+end
+
+local function clearFixed(btn)
+    if type(btn.SetFixedFrameStrata) == "function" then
+        pcall(btn.SetFixedFrameStrata, btn, false)
+    end
+    if type(btn.SetFixedFrameLevel) == "function" then
+        pcall(btn.SetFixedFrameLevel, btn, false)
+    end
+end
+
+local function lockFixed(btn)
+    if type(btn.SetFixedFrameStrata) == "function" then
+        pcall(btn.SetFixedFrameStrata, btn, true)
+    end
+    if type(btn.SetFixedFrameLevel) == "function" then
+        pcall(btn.SetFixedFrameLevel, btn, true)
+    end
+end
+
 -- Keep a collected button at the tray's strata, a few levels above the tray itself.
+-- Temporarily clear the fixed flags, apply the layer, then lock them again.
 local function applyTrayLayer(rec)
     if not (rec and rec.layerOn and rec.btn and BT.tray) then
         return
     end
     rec.layerBusy = true
+    clearFixed(rec.btn)
     rec.btn:SetFrameStrata(BT.tray:GetFrameStrata())
     rec.btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
+    lockFixed(rec.btn)
     rec.layerBusy = false
 end
 
@@ -329,17 +366,14 @@ local function adopt(btn, name)
     end
 
     BT.collected[name] = rec
+    rec.fixedStrata = strataIsFixed(btn)
+    rec.fixedLevel = levelIsFixed(btn)
     rec.layerOn = true
     ensureLayerWatch(rec)
+    clearFixed(btn)
     BT.internal = true
     rec.realSetParent(btn, BT.tray)
     BT.internal = false
-    if btn.SetFixedFrameStrata then
-        rec.fixedStrata = btn.HasFixedFrameStrata and btn:HasFixedFrameStrata() or false
-        rec.fixedLevel = btn.HasFixedFrameLevel and btn:HasFixedFrameLevel() or false
-        pcall(btn.SetFixedFrameStrata, btn, true)
-        pcall(btn.SetFixedFrameLevel, btn, true)
-    end
     applyTrayLayer(rec)
     local w, h = btn:GetWidth() or 31, btn:GetHeight() or 31
     local big = math.max(w, h)
@@ -378,14 +412,13 @@ local function release(name)
     BT.internal = false
     btn:SetScale(rec.scale or 1)
     rec.realSetAlpha(btn, rec.alpha or 1)
-    if btn.SetFixedFrameStrata then
-        pcall(btn.SetFixedFrameStrata, btn, false)
-        pcall(btn.SetFixedFrameLevel, btn, false)
-    end
+    clearFixed(btn)
     btn:SetFrameStrata(rec.strata or "MEDIUM")
     btn:SetFrameLevel(rec.level or 8)
-    if btn.SetFixedFrameStrata then
+    if type(btn.SetFixedFrameStrata) == "function" then
         pcall(btn.SetFixedFrameStrata, btn, rec.fixedStrata and true or false)
+    end
+    if type(btn.SetFixedFrameLevel) == "function" then
         pcall(btn.SetFixedFrameLevel, btn, rec.fixedLevel and true or false)
     end
     BT.collected[name] = nil
@@ -1039,13 +1072,17 @@ function BT.Debug(quiet)
         local w, h = obj:GetWidth() or 0, obj:GetHeight() or 0
         local tex, hasFile = textureNote(obj)
         local slotBit = "-"
+        local fixBit = "-"
         if rec then
             slotBit = slots[n] and ("slot " .. slots[n]) or "no slot"
+            local sFix = strataIsFixed(obj) and "yes" or "no"
+            local lFix = levelIsFixed(obj) and "yes" or "no"
+            fixBit = "fixed=S/L " .. sFix .. "/" .. lFix
         end
-        lines[#lines + 1] = string.format("%s | %s | %s | %.2f (eff %.2f) | %dx%d | %s/%d | %s | %s | %s",
+        lines[#lines + 1] = string.format("%s | %s | %s | %.2f (eff %.2f) | %dx%d | %s/%d | %s | %s | %s | %s",
             n, objName(obj:GetParent()), tostring(obj:IsShown()), obj:GetAlpha() or 0,
             obj:GetEffectiveAlpha() or 0, w, h, tostring(obj:GetFrameStrata()),
-            obj:GetFrameLevel() or 0, result, slotBit, tex)
+            obj:GetFrameLevel() or 0, fixBit, result, slotBit, tex)
         if rec and (w == 0 or h == 0 or not hasFile) then
             bare[#bare + 1] = n .. " (" .. w .. "x" .. h .. ", " .. tex .. ")"
         end

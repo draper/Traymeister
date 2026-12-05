@@ -1,4 +1,4 @@
-# Traymeister 0.1.4
+# Traymeister 0.1.5
 
 Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001).
 A small button on the minimap edge opens and closes the tray. Escape closes it too.
@@ -14,7 +14,7 @@ C_Timer only, no OnUpdate. Writes only to chat.
 
 While in the tray a button stays opaque, shown and above the tray panel; LibDBIcon mouse-over fade is stopped,
 and a button that its own addon setting hides (LibDBIcon hide = true) stays hidden. Collected buttons keep the
-tray's strata and a level above the tray; a lock puts that back if a library tries to change it. The tray only lays out
+tray's strata and a level above the tray. Fixed strata and level flags are cleared, the layer is applied, then the flags are locked so a library cannot move them. The tray only lays out
 buttons that are shown, so there are no gaps. `/traymeister debug` lists every candidate with parent, shown,
 alpha, size and the reason it was or was not collected.
 
