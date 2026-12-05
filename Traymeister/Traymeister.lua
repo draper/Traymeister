@@ -1,8 +1,9 @@
--- Traymeister 0.1.2
+-- Traymeister 0.1.3
 -- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. Writes only to chat.
 local ADDON = "Traymeister"
+local VERSION = "0.1.3"
 
 local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false }
 _G.TraymeisterAddon = BT
@@ -607,9 +608,15 @@ function BT.Passes()
     end)
     C_Timer.After(9, BT.Collect)
     C_Timer.After(20, BT.Collect)
+    -- Silent snapshots for later reading from SavedVariables. Each run replaces the log.
+    -- The 30 s pass overwrites the 25 s one, so the stored log is the later state.
+    C_Timer.After(25, function()
+        BT.Debug(true)
+    end)
     C_Timer.After(30, function()
         hookLib()
         BT.Collect()
+        BT.Debug(true)
     end)
 end
 
@@ -871,8 +878,46 @@ local function objName(o)
     return "unnamed"
 end
 
--- One chat line per candidate: parent, shown, alpha, size and what was done with it.
-function BT.Debug()
+-- Icon file on a button: the normal texture, or a region named icon (LibDBIcon uses that).
+local function pathOf(tex)
+    if not tex then
+        return "no region", false
+    end
+    if type(tex.GetTexture) ~= "function" then
+        return "region, no GetTexture", false
+    end
+    local ok, t = pcall(tex.GetTexture, tex)
+    if not ok or t == nil or t == "" then
+        return "region, no file", false
+    end
+    return tostring(t), true
+end
+
+local function textureNote(btn)
+    local nt
+    if type(btn.GetNormalTexture) == "function" then
+        local ok, v = pcall(btn.GetNormalTexture, btn)
+        if ok then
+            nt = v
+        end
+    end
+    local icon
+    local okI, v = pcall(function()
+        return btn.icon
+    end)
+    if okI then
+        icon = v
+    end
+    local npath, nfile = pathOf(nt)
+    local ipath, ifile = pathOf(icon)
+    return "normal=" .. npath .. " icon=" .. ipath, (nfile or ifile)
+end
+
+local LOG_CAP = 200
+
+-- Build one debug snapshot. quiet = true writes only to TraymeisterDB.debugLog (no chat).
+-- Each run assigns a brand-new table to debugLog (overwrite, never append). Cap is 200 lines.
+function BT.Debug(quiet)
     local names = {}
     for n in pairs(BT.seen) do
         names[#names + 1] = n
@@ -885,7 +930,32 @@ function BT.Debug()
     table.sort(names, function(a, b)
         return lower(a) < lower(b)
     end)
-    say("debug: " .. #names .. " candidates (name | parent | shown | alpha | size | strata/level | result)")
+
+    -- Slot numbers match the tray layout: shown collected buttons, A-Z by name, starting at 1.
+    local slots, slot = {}, 0
+    for _, n in ipairs(sortedNames()) do
+        local rec = BT.collected[n]
+        if rec and rec.btn:IsShown() then
+            slot = slot + 1
+            slots[n] = slot
+        end
+    end
+
+    local trayNote = "tray not built"
+    if BT.tray then
+        trayNote = string.format("tray shown %s, %dx%d, strata %s level %d",
+            tostring(BT.tray:IsShown()), BT.tray:GetWidth() or 0, BT.tray:GetHeight() or 0,
+            tostring(BT.tray:GetFrameStrata()), BT.tray:GetFrameLevel() or 0)
+    end
+    local stamp = 0
+    if type(time) == "function" then
+        stamp = time()
+    end
+    local header = string.format("Traymeister %s debug at %s, %s, %d candidates",
+        VERSION, tostring(stamp), trayNote, #names)
+
+    local lines = { header }
+    local bare = {}
     for _, n in ipairs(names) do
         local rec = BT.collected[n]
         local obj = rec and rec.btn or BT.seen[n]
@@ -904,14 +974,45 @@ function BT.Debug()
             end
         end
         local w, h = obj:GetWidth() or 0, obj:GetHeight() or 0
-        say(string.format("%s | %s | %s | %.2f (eff %.2f) | %dx%d | %s/%d | %s", n, objName(obj:GetParent()),
-            tostring(obj:IsShown()), obj:GetAlpha() or 0, obj:GetEffectiveAlpha() or 0, w, h,
-            tostring(obj:GetFrameStrata()), obj:GetFrameLevel() or 0, result))
+        local tex, hasFile = textureNote(obj)
+        local slotBit = "-"
+        if rec then
+            slotBit = slots[n] and ("slot " .. slots[n]) or "no slot"
+        end
+        lines[#lines + 1] = string.format("%s | %s | %s | %.2f (eff %.2f) | %dx%d | %s/%d | %s | %s | %s",
+            n, objName(obj:GetParent()), tostring(obj:IsShown()), obj:GetAlpha() or 0,
+            obj:GetEffectiveAlpha() or 0, w, h, tostring(obj:GetFrameStrata()),
+            obj:GetFrameLevel() or 0, result, slotBit, tex)
+        if rec and (w == 0 or h == 0 or not hasFile) then
+            bare[#bare + 1] = n .. " (" .. w .. "x" .. h .. ", " .. tex .. ")"
+        end
     end
-    if BT.tray then
-        say(string.format("tray: strata %s level %d, shown %s, %dx%d", BT.tray:GetFrameStrata(), BT.tray:GetFrameLevel(),
-            tostring(BT.tray:IsShown()), BT.tray:GetWidth(), BT.tray:GetHeight()))
+    if #bare > 0 then
+        lines[#lines + 1] = "collected with no texture or zero size: " .. table.concat(bare, "; ")
+    else
+        lines[#lines + 1] = "collected with no texture or zero size: none"
     end
+
+    local total = #lines
+    if total > LOG_CAP then
+        local dropped = total - (LOG_CAP - 1)
+        local capped = {}
+        for i = 1, LOG_CAP - 1 do
+            capped[i] = lines[i]
+        end
+        capped[LOG_CAP] = dropped .. " more lines dropped (cap " .. LOG_CAP .. ")"
+        lines = capped
+    end
+
+    if db then
+        db.debugLog = lines
+    end
+    if not quiet then
+        for i = 1, #lines do
+            say(lines[i])
+        end
+    end
+    return lines
 end
 
 local function slash(msg)
