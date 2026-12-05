@@ -1,9 +1,9 @@
--- Traymeister 0.1.3
+-- Traymeister 0.1.4
 -- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. Writes only to chat.
 local ADDON = "Traymeister"
-local VERSION = "0.1.3"
+local VERSION = "0.1.4"
 
 local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false }
 _G.TraymeisterAddon = BT
@@ -202,6 +202,56 @@ end
 
 local function noop() end
 
+-- Keep a collected button at the tray's strata, a few levels above the tray itself.
+local function applyTrayLayer(rec)
+    if not (rec and rec.layerOn and rec.btn and BT.tray) then
+        return
+    end
+    rec.layerBusy = true
+    rec.btn:SetFrameStrata(BT.tray:GetFrameStrata())
+    rec.btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
+    rec.layerBusy = false
+end
+
+-- hooksecurefunc plus a busy flag so a later library call cannot stick.
+-- The lock flag is cleared on release so the original strata and level can return.
+local layerWatch = {}
+
+local function ensureLayerWatch(rec)
+    local btn = rec.btn
+    local name = rec.name
+    if layerWatch[btn] then
+        return
+    end
+    layerWatch[btn] = true
+    hooksecurefunc(btn, "SetFrameStrata", function(self)
+        local cur = BT.collected[name]
+        if not cur or cur.btn ~= self or not cur.layerOn or cur.layerBusy then
+            return
+        end
+        local want = BT.tray and BT.tray:GetFrameStrata() or "DIALOG"
+        if self:GetFrameStrata() ~= want then
+            applyTrayLayer(cur)
+        end
+    end)
+    hooksecurefunc(btn, "SetFrameLevel", function(self)
+        local cur = BT.collected[name]
+        if not cur or cur.btn ~= self or not cur.layerOn or cur.layerBusy then
+            return
+        end
+        local want = BT.tray and (BT.tray:GetFrameLevel() + 4) or 5
+        if self:GetFrameLevel() ~= want then
+            applyTrayLayer(cur)
+        end
+    end)
+    btn:HookScript("OnShow", function(self)
+        local cur = BT.collected[name]
+        if cur and cur.btn == self and cur.layerOn then
+            applyTrayLayer(cur)
+        end
+    end)
+end
+
 local function adopt(btn, name)
     if BT.collected[name] and BT.collected[name].btn == btn then
         return
@@ -278,21 +328,22 @@ local function adopt(btn, name)
         btn:SetScript("OnDragStop", noop)
     end
 
+    BT.collected[name] = rec
+    rec.layerOn = true
+    ensureLayerWatch(rec)
     BT.internal = true
     rec.realSetParent(btn, BT.tray)
     BT.internal = false
-    btn:SetFrameStrata(BT.tray:GetFrameStrata())
-    btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
     if btn.SetFixedFrameStrata then
         rec.fixedStrata = btn.HasFixedFrameStrata and btn:HasFixedFrameStrata() or false
         rec.fixedLevel = btn.HasFixedFrameLevel and btn:HasFixedFrameLevel() or false
         pcall(btn.SetFixedFrameStrata, btn, true)
         pcall(btn.SetFixedFrameLevel, btn, true)
     end
+    applyTrayLayer(rec)
     local w, h = btn:GetWidth() or 31, btn:GetHeight() or 31
     local big = math.max(w, h)
     rec.fit = (big > 40) and (34 / big) or nil
-    BT.collected[name] = rec
     BT.skipped[name] = nil
     BT.Reassert(rec)
 end
@@ -303,6 +354,7 @@ local function release(name)
         return
     end
     local btn = rec.btn
+    rec.layerOn = false
     btn.SetPoint = rec.ownSetPoint
     btn.ClearAllPoints = rec.ownClear
     btn.SetParent = rec.ownSetParent
@@ -359,10 +411,7 @@ function BT.Reassert(rec)
     local btn = rec.btn
     rec.realSetAlpha(btn, 1)
     -- sit above the tray panel even when the addon fixed its own strata or level
-    if BT.tray then
-        btn:SetFrameStrata(BT.tray:GetFrameStrata())
-        btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
-    end
+    applyTrayLayer(rec)
     if rec.fade then
         pcall(rec.fade.Stop, rec.fade)
     end
@@ -690,6 +739,7 @@ local function tooltip(self)
     GameTooltip:Show()
 end
 
+-- Backdrop textures stay on BACKGROUND and BORDER so they sit under collected buttons.
 local function setBackdrop(f)
     f.edge = f:CreateTexture(nil, "BACKGROUND", nil, 0)
     f.edge:SetAllPoints(f)
@@ -712,6 +762,7 @@ local function buildFrames()
     local tray = CreateFrame("Frame", "TraymeisterFrame", UIParent)
     tray:SetSize(PAD * 2 + 3 * CELL, PAD * 2 + CELL)
     tray:SetFrameStrata("DIALOG")
+    tray:SetFrameLevel(1)
     tray:SetClampedToScreen(true)
     tray:EnableMouse(true)
     setBackdrop(tray)
@@ -917,23 +968,34 @@ local LOG_CAP = 200
 
 -- Build one debug snapshot. quiet = true writes only to TraymeisterDB.debugLog (no chat).
 -- Each run assigns a brand-new table to debugLog (overwrite, never append). Cap is 200 lines.
+-- Collected buttons come first. Map pins and nav dots are omitted, with one count line.
 function BT.Debug(quiet)
-    local names = {}
+    local listed = {}
     for n in pairs(BT.seen) do
-        names[#names + 1] = n
+        listed[n] = true
     end
     for n in pairs(BT.collected) do
-        if not BT.seen[n] then
-            names[#names + 1] = n
+        listed[n] = true
+    end
+    local other = {}
+    local pins = 0
+    for n in pairs(listed) do
+        if BT.collected[n] then
+            -- collected rows use sortedNames() so they stay A-Z
+        elseif BT.skipped[n] == "map pin or nav dot" then
+            pins = pins + 1
+        else
+            other[#other + 1] = n
         end
     end
-    table.sort(names, function(a, b)
+    local got = sortedNames()
+    table.sort(other, function(a, b)
         return lower(a) < lower(b)
     end)
 
     -- Slot numbers match the tray layout: shown collected buttons, A-Z by name, starting at 1.
     local slots, slot = {}, 0
-    for _, n in ipairs(sortedNames()) do
+    for _, n in ipairs(got) do
         local rec = BT.collected[n]
         if rec and rec.btn:IsShown() then
             slot = slot + 1
@@ -952,11 +1014,12 @@ function BT.Debug(quiet)
         stamp = time()
     end
     local header = string.format("Traymeister %s debug at %s, %s, %d candidates",
-        VERSION, tostring(stamp), trayNote, #names)
+        VERSION, tostring(stamp), trayNote, #got + #other)
 
     local lines = { header }
+    lines[#lines + 1] = pins .. " map pins or nav dots left out of this report"
     local bare = {}
-    for _, n in ipairs(names) do
+    local function addRow(n)
         local rec = BT.collected[n]
         local obj = rec and rec.btn or BT.seen[n]
         local result
@@ -987,10 +1050,16 @@ function BT.Debug(quiet)
             bare[#bare + 1] = n .. " (" .. w .. "x" .. h .. ", " .. tex .. ")"
         end
     end
+    for _, n in ipairs(got) do
+        addRow(n)
+    end
     if #bare > 0 then
         lines[#lines + 1] = "collected with no texture or zero size: " .. table.concat(bare, "; ")
     else
         lines[#lines + 1] = "collected with no texture or zero size: none"
+    end
+    for _, n in ipairs(other) do
+        addRow(n)
     end
 
     local total = #lines
