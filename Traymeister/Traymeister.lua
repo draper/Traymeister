@@ -1,10 +1,10 @@
--- Traymeister 0.1.1
+-- Traymeister 0.1.2
 -- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. Writes only to chat.
 local ADDON = "Traymeister"
 
-local BT = { collected = {}, order = {}, skipped = {}, internal = false }
+local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false }
 _G.TraymeisterAddon = BT
 
 local DEFAULTS = {
@@ -126,8 +126,31 @@ local function pinName(name)
     return false
 end
 
+local function isLibName(name)
+    return string.match(name, "^LibDBIcon10_") ~= nil
+end
+
+-- The user's own hide setting for a LibDBIcon button (its saved minimap table says hide = true).
+local function hiddenBySetting(btn)
+    local d = rawget(btn, "db")
+    if d == nil then
+        local ok, v = pcall(function() return btn.db end)
+        d = ok and v or nil
+    end
+    return type(d) == "table" and d.hide == true
+end
+
+-- Looks like an addon minimap button by name: ...MinimapButton, ...MiniMapButton, ...Minimap...Button
+local function minimapButtonName(name)
+    local l = lower(name)
+    if string.match(name, "^Mini[Mm]ap") then
+        return false
+    end
+    return string.match(l, "minimap") ~= nil and string.match(l, "button") ~= nil
+end
+
 -- Returns true, or false plus the reason it was left alone.
-local function isCandidate(obj, name)
+local function isCandidate(obj, name, mode)
     if obj == BT.toggle or obj == BT.tray then
         return false, "own frame"
     end
@@ -141,8 +164,14 @@ local function isCandidate(obj, name)
     if pinName(name) then
         return false, "map pin or nav dot"
     end
-    if string.match(name, "^LibDBIcon10_") then
+    if isLibName(name) then
         return true
+    end
+    if mode == "cluster" and string.match(name, "^Mini[Mm]ap") then
+        return false, "Blizzard-style name"
+    end
+    if mode == "anchored" and not minimapButtonName(name) then
+        return false, "not named like a minimap button"
     end
     local w, h = obj:GetWidth(), obj:GetHeight()
     if not w or not h or w < 14 or h < 14 or w > 64 or h > 64 then
@@ -191,6 +220,12 @@ local function adopt(btn, name)
     rec.realSetPoint = realMethod(btn, "SetPoint")
     rec.realClear = realMethod(btn, "ClearAllPoints")
     rec.realSetParent = realMethod(btn, "SetParent")
+    rec.lib = isLibName(name)
+    rec.alpha = btn:GetAlpha()
+    rec.ownSetAlpha = rawget(btn, "SetAlpha")
+    rec.ownHide = rawget(btn, "Hide")
+    rec.realSetAlpha = realMethod(btn, "SetAlpha")
+    rec.realHide = realMethod(btn, "Hide")
     rec.dragStart = btn:GetScript("OnDragStart")
     rec.dragStop = btn:GetScript("OnDragStop")
 
@@ -210,6 +245,30 @@ local function adopt(btn, name)
             return rec.realSetParent(self, ...)
         end
     end
+    -- Fading and hiding: while in the tray a button stays opaque. Its addon's own hide setting still wins.
+    btn.SetAlpha = function(self, a)
+        if BT.internal then
+            return rec.realSetAlpha(self, a)
+        end
+        rec.realSetAlpha(self, 1)
+    end
+    btn.Hide = function(self, ...)
+        if BT.internal or not rec.lib or hiddenBySetting(self) then
+            return rec.realHide(self, ...)
+        end
+    end
+    -- LibDBIcon mouse-over fade: stop the animation and take over its Play call.
+    local fo = rawget(btn, "fadeOut")
+    if fo == nil then
+        local okF, v = pcall(function() return btn.fadeOut end)
+        fo = okF and v or nil
+    end
+    if type(fo) == "table" and type(fo.Play) == "function" then
+        rec.fade = fo
+        rec.fadeOwnPlay = rawget(fo, "Play")
+        pcall(fo.Stop, fo)
+        fo.Play = noop
+    end
     -- No dragging around the ring while it lives in the tray.
     if rec.dragStart then
         btn:SetScript("OnDragStart", noop)
@@ -223,11 +282,18 @@ local function adopt(btn, name)
     BT.internal = false
     btn:SetFrameStrata(BT.tray:GetFrameStrata())
     btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
+    if btn.SetFixedFrameStrata then
+        rec.fixedStrata = btn.HasFixedFrameStrata and btn:HasFixedFrameStrata() or false
+        rec.fixedLevel = btn.HasFixedFrameLevel and btn:HasFixedFrameLevel() or false
+        pcall(btn.SetFixedFrameStrata, btn, true)
+        pcall(btn.SetFixedFrameLevel, btn, true)
+    end
     local w, h = btn:GetWidth() or 31, btn:GetHeight() or 31
     local big = math.max(w, h)
     rec.fit = (big > 40) and (34 / big) or nil
     BT.collected[name] = rec
     BT.skipped[name] = nil
+    BT.Reassert(rec)
 end
 
 local function release(name)
@@ -239,6 +305,11 @@ local function release(name)
     btn.SetPoint = rec.ownSetPoint
     btn.ClearAllPoints = rec.ownClear
     btn.SetParent = rec.ownSetParent
+    btn.SetAlpha = rec.ownSetAlpha
+    btn.Hide = rec.ownHide
+    if rec.fade then
+        rec.fade.Play = rec.fadeOwnPlay
+    end
     if rec.dragStart then
         btn:SetScript("OnDragStart", rec.dragStart)
     end
@@ -253,8 +324,17 @@ local function release(name)
     end
     BT.internal = false
     btn:SetScale(rec.scale or 1)
+    rec.realSetAlpha(btn, rec.alpha or 1)
+    if btn.SetFixedFrameStrata then
+        pcall(btn.SetFixedFrameStrata, btn, false)
+        pcall(btn.SetFixedFrameLevel, btn, false)
+    end
     btn:SetFrameStrata(rec.strata or "MEDIUM")
     btn:SetFrameLevel(rec.level or 8)
+    if btn.SetFixedFrameStrata then
+        pcall(btn.SetFixedFrameStrata, btn, rec.fixedStrata and true or false)
+        pcall(btn.SetFixedFrameLevel, btn, rec.fixedLevel and true or false)
+    end
     BT.collected[name] = nil
 end
 
@@ -272,6 +352,30 @@ local function sortedNames()
     return names
 end
 
+-- Opaque and shown, unless the button's addon setting hides it. Non-LibDBIcon buttons are never
+-- forced to show, because their own settings (often named minimapButton or hide) may keep them off.
+function BT.Reassert(rec)
+    local btn = rec.btn
+    rec.realSetAlpha(btn, 1)
+    -- sit above the tray panel even when the addon fixed its own strata or level
+    if BT.tray then
+        btn:SetFrameStrata(BT.tray:GetFrameStrata())
+        btn:SetFrameLevel(BT.tray:GetFrameLevel() + 4)
+    end
+    if rec.fade then
+        pcall(rec.fade.Stop, rec.fade)
+    end
+    if rec.lib and not hiddenBySetting(btn) and not btn:IsShown() then
+        btn:Show()
+    end
+end
+
+function BT.ReassertAll()
+    for _, rec in pairs(BT.collected) do
+        BT.Reassert(rec)
+    end
+end
+
 function BT.Layout()
     local tray = BT.tray
     if not tray then
@@ -281,6 +385,7 @@ function BT.Layout()
     local shown = {}
     for _, n in ipairs(sortedNames()) do
         local rec = BT.collected[n]
+        BT.Reassert(rec)
         if rec.btn:IsShown() then
             shown[#shown + 1] = rec
         end
@@ -348,26 +453,55 @@ end
 ----------------------------------------------------------------------
 -- Collection
 ----------------------------------------------------------------------
-local function consider(obj, found)
+local function consider(obj, found, mode)
     local ok, name = pcall(obj.GetName, obj)
     if not ok or type(name) ~= "string" or name == "" then
         return
     end
-    local good, why = isCandidate(obj, name)
+    BT.seen[name] = obj
+    if BT.collected[name] and BT.collected[name].btn == obj then
+        return
+    end
+    local good, why = isCandidate(obj, name, mode)
     if good then
         found[name] = obj
-    elseif BT.collected[name] == nil then
+    else
         BT.skipped[name] = why or "skipped"
     end
 end
 
-local function scanParent(parent, found)
+local function scanParent(parent, found, mode)
     if not (parent and parent.GetChildren) then
         return
     end
     local kids = { parent:GetChildren() }
     for i = 1, #kids do
-        consider(kids[i], found)
+        consider(kids[i], found, mode)
+    end
+end
+
+-- Children of UIParent that are anchored to the Minimap and are named like minimap buttons.
+local function scanAnchored(found)
+    if not (UIParent and Minimap) then
+        return
+    end
+    local kids = { UIParent:GetChildren() }
+    for i = 1, #kids do
+        local obj = kids[i]
+        local anchored = false
+        local okN, n = pcall(obj.GetNumPoints, obj)
+        if okN and n then
+            for p = 1, n do
+                local _, rel = obj:GetPoint(p)
+                if rel == Minimap or rel == MinimapBackdrop or rel == MinimapCluster then
+                    anchored = true
+                    break
+                end
+            end
+        end
+        if anchored then
+            consider(obj, found, "anchored")
+        end
     end
 end
 
@@ -378,6 +512,8 @@ function BT.Collect()
     local found = {}
     scanParent(Minimap, found)
     scanParent(MinimapBackdrop, found)
+    scanParent(MinimapCluster, found, "cluster")
+    scanAnchored(found)
     -- LibDBIcon buttons that an addon parented somewhere else
     local LS = rawget(_G, "LibStub")
     if type(LS) == "table" and type(LS.GetLibrary) == "function" then
@@ -409,7 +545,29 @@ function BT.Collect()
     return added
 end
 
-local function hookLibCreated()
+-- One pending re-check at a time, so a burst of addon loads costs one pass.
+local function recheckSoon(delay)
+    if BT.pending then
+        return
+    end
+    BT.pending = true
+    C_Timer.After(delay or 1.5, function()
+        BT.pending = false
+        BT.Collect()
+    end)
+end
+BT.RecheckSoon = recheckSoon
+
+local function reassertSoon()
+    C_Timer.After(0, function()
+        BT.ReassertAll()
+        if BT.tray and BT.tray:IsShown() then
+            BT.Layout()
+        end
+    end)
+end
+
+local function hookLib()
     if BT.libHooked then
         return
     end
@@ -418,11 +576,20 @@ local function hookLibCreated()
         return
     end
     local okL, lib = pcall(LS.GetLibrary, LS, "LibDBIcon-1.0", true)
-    if okL and type(lib) == "table" and type(lib.callbacks) == "table" and type(lib.callbacks.RegisterCallback) == "function" then
-        local ok = pcall(lib.callbacks.RegisterCallback, lib.callbacks, BT, "LibDBIcon_IconCreated", function()
+    if not (okL and type(lib) == "table") then
+        return
+    end
+    BT.libHooked = true
+    if type(lib.RegisterCallback) == "function" then
+        pcall(lib.RegisterCallback, BT, "LibDBIcon_IconCreated", function()
             C_Timer.After(0.6, BT.Collect)
         end)
-        BT.libHooked = ok
+    end
+    -- After the library refreshes, shows or hides an icon, put the tray state back.
+    for _, fn in ipairs({ "Refresh", "Show", "Hide", "SetButtonToPosition" }) do
+        if type(lib[fn]) == "function" then
+            pcall(hooksecurefunc, lib, fn, reassertSoon)
+        end
     end
 end
 
@@ -433,13 +600,17 @@ function BT.ReleaseAll()
 end
 
 function BT.Passes()
-    hookLibCreated()
+    hookLib()
     C_Timer.After(3, function()
-        hookLibCreated()
+        hookLib()
         BT.Collect()
     end)
     C_Timer.After(9, BT.Collect)
     C_Timer.After(20, BT.Collect)
+    C_Timer.After(30, function()
+        hookLib()
+        BT.Collect()
+    end)
 end
 
 ----------------------------------------------------------------------
@@ -544,11 +715,21 @@ local function buildFrames()
     tray.empty:SetText("No addon buttons")
     tray:Hide()
     tray:SetScript("OnHide", function()
+        if BT.holdTicker then
+            BT.holdTicker:Cancel()
+            BT.holdTicker = nil
+        end
         if BT.toggle then
             BT.toggle.glyphOpen:SetShown(false)
         end
     end)
     tray:SetScript("OnShow", function()
+        -- while open, put back anything an addon changes (alpha, hide, strata) twice a second
+        if not BT.holdTicker then
+            BT.holdTicker = C_Timer.NewTicker(0.5, function()
+                BT.ReassertAll()
+            end)
+        end
         if BT.toggle then
             BT.toggle.glyphOpen:SetShown(true)
         end
@@ -679,6 +860,60 @@ local function joined(t)
     return #t > 0 and table.concat(t, ", ") or "none"
 end
 
+local function objName(o)
+    if not o then
+        return "none"
+    end
+    local ok, n = pcall(o.GetName, o)
+    if ok and type(n) == "string" and n ~= "" then
+        return n
+    end
+    return "unnamed"
+end
+
+-- One chat line per candidate: parent, shown, alpha, size and what was done with it.
+function BT.Debug()
+    local names = {}
+    for n in pairs(BT.seen) do
+        names[#names + 1] = n
+    end
+    for n in pairs(BT.collected) do
+        if not BT.seen[n] then
+            names[#names + 1] = n
+        end
+    end
+    table.sort(names, function(a, b)
+        return lower(a) < lower(b)
+    end)
+    say("debug: " .. #names .. " candidates (name | parent | shown | alpha | size | strata/level | result)")
+    for _, n in ipairs(names) do
+        local rec = BT.collected[n]
+        local obj = rec and rec.btn or BT.seen[n]
+        local result
+        if rec then
+            result = "collected"
+            if rec.lib and hiddenBySetting(obj) then
+                result = "collected, hidden by its addon setting"
+            elseif not obj:IsShown() then
+                result = "collected, not shown (its addon hid it)"
+            end
+        else
+            result = BT.skipped[n] or "not collected"
+            if isLibName(n) and hiddenBySetting(obj) then
+                result = result .. "; hidden by its addon setting"
+            end
+        end
+        local w, h = obj:GetWidth() or 0, obj:GetHeight() or 0
+        say(string.format("%s | %s | %s | %.2f (eff %.2f) | %dx%d | %s/%d | %s", n, objName(obj:GetParent()),
+            tostring(obj:IsShown()), obj:GetAlpha() or 0, obj:GetEffectiveAlpha() or 0, w, h,
+            tostring(obj:GetFrameStrata()), obj:GetFrameLevel() or 0, result))
+    end
+    if BT.tray then
+        say(string.format("tray: strata %s level %d, shown %s, %dx%d", BT.tray:GetFrameStrata(), BT.tray:GetFrameLevel(),
+            tostring(BT.tray:IsShown()), BT.tray:GetWidth(), BT.tray:GetHeight()))
+    end
+end
+
 local function slash(msg)
     msg = tostring(msg or "")
     local cmd, rest = string.match(msg, "^%s*(%S*)%s*(.-)%s*$")
@@ -722,6 +957,8 @@ local function slash(msg)
         BT.skipped[name] = nil
         BT.Collect()
         say(name .. " goes back in the tray.")
+    elseif cmd == "debug" then
+        BT.Debug()
     elseif cmd == "rescan" then
         BT.Collect()
         say("scanned.")
@@ -737,7 +974,7 @@ local function slash(msg)
         updateTogglePosition()
         say("tray button moved back to the lower left of the ring.")
     else
-        say("/traymeister on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | reset")
+        say("/traymeister on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | debug | reset")
         say("skip and keep leave a button on the ring; take puts it back in the tray.")
     end
 end
@@ -749,7 +986,11 @@ local ev = CreateFrame("Frame")
 ev:RegisterEvent("ADDON_LOADED")
 ev:RegisterEvent("PLAYER_ENTERING_WORLD")
 ev:SetScript("OnEvent", function(_, event, arg1)
-    if event == "ADDON_LOADED" and arg1 == ADDON then
+    if event == "ADDON_LOADED" and arg1 ~= ADDON then
+        if BT.tray and db and db.enabled then
+            recheckSoon(1.5)
+        end
+    elseif event == "ADDON_LOADED" and arg1 == ADDON then
         initDB()
         SLASH_TRAYMEISTER1 = "/traymeister"
         SLASH_TRAYMEISTER2 = "/buttontray"      -- quiet alias for older notes

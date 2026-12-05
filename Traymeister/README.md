@@ -1,4 +1,4 @@
-# Traymeister 0.1.1
+# Traymeister 0.1.2
 
 Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001).
 A small button on the minimap edge opens and closes the tray. Escape closes it too.
@@ -12,8 +12,13 @@ The exclusion list lives in TraymeisterDB.exclude.
 Passes run 3, 9 and 20 seconds after entering the world, plus when LibDBIcon announces a new icon.
 C_Timer only, no OnUpdate. Writes only to chat.
 
+While in the tray a button stays opaque, shown and above the tray panel; LibDBIcon mouse-over fade is stopped,
+and a button that its own addon setting hides (LibDBIcon hide = true) stays hidden. The tray only lays out
+buttons that are shown, so there are no gaps. `/traymeister debug` lists every candidate with parent, shown,
+alpha, size and the reason it was or was not collected.
+
 `/buttontray` still works as a quiet alias. On first load, settings from the earlier ButtonTray name are copied into TraymeisterDB when they are present.
 
-Commands: /traymeister on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | reset
+Commands: /traymeister on | off | list | skip <name> | keep <name> | take <name> | cols <2-10> | rescan | debug | reset
 - off puts every button back on its original parent and points.
 - skip and keep leave a button on the ring; take puts it back in the tray.
