@@ -1,4 +1,4 @@
-# Traymeister 0.2.0
+# Traymeister 0.2.1
 
 Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001).
 A small button on the minimap edge opens and closes the tray. Escape closes it too.
@@ -19,6 +19,10 @@ buttons that are shown, so there are no gaps. `/traymeister debug` lists every c
 alpha, size and the reason it was or was not collected.
 
 A silent debug snapshot is written to TraymeisterDB.debugLog about 25 s after login and again after the 30 s collection pass. Each run replaces the table (it never appends) and keeps at most 200 lines. Collected buttons are listed first. Map pins and nav dots are left out, with only a count line for them. `/traymeister debug` still prints to chat as well.
+
+## Fix in 0.2.1 (Dec 6 2026)
+
+The anchored-button scan walked every child of UIParent and called `GetPoint` on it, including Blizzard's ping pin (`PingPin`), which is a restricted frame. Measuring one throws "Can't measure restricted regions", and the error reached the error handler. The scan now looks at the name and type first and measures only a named Button that is a LibDBIcon button or is named like a minimap button. It skips forbidden frames (`IsForbidden`) and names starting with `Ping` or `NamePlate`, wraps every measurement of a frame Traymeister did not create in `pcall`, and never asks a frame again after it refused once. Side effect: frames of UIParent that are not minimap-button candidates no longer show up in `/traymeister debug` with a reason. Test: `tools/test_traymeister_restricted.lua`.
 
 ## Tray UI (0.2.0)
 

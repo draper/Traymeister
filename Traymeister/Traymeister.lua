@@ -1,11 +1,11 @@
--- Traymeister 0.2.0
+-- Traymeister 0.2.1
 -- Gathers addon minimap buttons (LibDBIcon and other named addon Buttons) into one
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. No text at the top of the screen.
 local ADDON = "Traymeister"
-local VERSION = "0.2.0"
+local VERSION = "0.2.1"
 
-local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false }
+local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false, locked = {} }
 _G.TraymeisterAddon = BT
 
 local DEFAULTS = {
@@ -144,6 +144,47 @@ local function pinName(name)
     return false
 end
 
+-- 0.2.1: Blizzard locks some frames (ping pins, nameplates). Measuring one (GetPoint, GetWidth,
+-- GetCenter) throws "Can't measure restricted regions", and the error reaches the error handler even
+-- though the frame was never ours. Never measure a frame before it passes these checks.
+local LOCKED_NAMES = { "^Ping", "^NamePlate" }
+local locked = setmetatable({}, { __mode = "k" })   -- frames that refused a measurement once
+
+local function lockedName(name)
+    for _, p in ipairs(LOCKED_NAMES) do
+        if string.match(name, p) then
+            return true
+        end
+    end
+    return false
+end
+
+-- True when obj is a real frame that is safe to ask about: not forbidden, never refused a measurement.
+local function touchable(obj)
+    if type(obj) ~= "table" or type(obj.GetObjectType) ~= "function" or locked[obj] then
+        return false
+    end
+    if type(obj.IsForbidden) == "function" then
+        local ok, forbidden = pcall(obj.IsForbidden, obj)
+        if not ok or forbidden then
+            return false
+        end
+    end
+    return true
+end
+
+-- Width and height of a frame Traymeister did not create; nil when it refuses.
+local function safeSize(obj)
+    local ok, w, h = pcall(function()
+        return obj:GetWidth(), obj:GetHeight()
+    end)
+    if not ok then
+        locked[obj] = true
+        return nil
+    end
+    return w, h
+end
+
 local function isLibName(name)
     return string.match(name, "^LibDBIcon10_") ~= nil
 end
@@ -191,7 +232,7 @@ local function isCandidate(obj, name, mode)
     if mode == "anchored" and not minimapButtonName(name) then
         return false, "not named like a minimap button"
     end
-    local w, h = obj:GetWidth(), obj:GetHeight()
+    local w, h = safeSize(obj)
     if not w or not h or w < 14 or h < 14 or w > 64 or h > 64 then
         return false, "wrong size"
     end
@@ -325,10 +366,22 @@ local function adopt(btn, name)
     if BT.collected[name] and BT.collected[name].btn == btn then
         return
     end
+    if not touchable(btn) then
+        error("locked frame")
+    end
     local rec = { btn = btn, name = name, points = {} }
     rec.parent = btn:GetParent()
-    for i = 1, btn:GetNumPoints() do
-        local point, rel, relPoint, x, y = btn:GetPoint(i)
+    local okN, nPoints = pcall(btn.GetNumPoints, btn)
+    if not okN then
+        locked[btn] = true
+        error("locked frame")
+    end
+    for i = 1, nPoints do
+        local ok, point, rel, relPoint, x, y = pcall(btn.GetPoint, btn, i)
+        if not ok then
+            locked[btn] = true
+            error("locked frame")
+        end
         rec.points[i] = { point, rel, relPoint, x, y }
     end
     rec.scale = btn:GetScale()
@@ -868,8 +921,15 @@ end
 -- Collection
 ----------------------------------------------------------------------
 local function consider(obj, found, mode)
+    if not touchable(obj) then
+        return
+    end
     local ok, name = pcall(obj.GetName, obj)
     if not ok or type(name) ~= "string" or name == "" then
+        return
+    end
+    if lockedName(name) then
+        BT.locked[name] = true
         return
     end
     BT.seen[name] = obj
@@ -903,10 +963,34 @@ local function scanAnchored(found)
     for i = 1, #kids do
         local obj = kids[i]
         local anchored = false
-        local okN, n = pcall(obj.GetNumPoints, obj)
-        if okN and n then
+        -- 0.2.1: only a named Button that looks like a minimap button is ever measured. Ping pins,
+        -- nameplates and every other frame of UIParent are left alone (GetPoint on a locked frame throws).
+        local name
+        if touchable(obj) then
+            local okName, nm = pcall(obj.GetName, obj)
+            if okName and type(nm) == "string" and nm ~= "" then
+                name = nm
+            end
+        end
+        local okType, otype = false, nil
+        if name and not lockedName(name) and not db.exclude[name] then
+            okType, otype = pcall(obj.GetObjectType, obj)
+        end
+        local worth = okType and otype == "Button" and not pinName(name) and (isLibName(name) or minimapButtonName(name))
+        if name and lockedName(name) then
+            BT.locked[name] = true
+        end
+        local okN, n = false, nil
+        if worth then
+            okN, n = pcall(obj.GetNumPoints, obj)
+        end
+        if worth and okN and n then
             for p = 1, n do
-                local _, rel = obj:GetPoint(p)
+                local okP, _, rel = pcall(obj.GetPoint, obj, p)
+                if not okP then
+                    locked[obj] = true
+                    break
+                end
                 if rel == Minimap or rel == MinimapBackdrop or rel == MinimapCluster then
                     anchored = true
                     break
