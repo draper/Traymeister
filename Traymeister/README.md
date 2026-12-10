@@ -1,4 +1,4 @@
-# Traymeister 0.2.1
+# Traymeister 0.2.2
 
 Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001).
 A small button on the minimap edge opens and closes the tray. Escape closes it too.
@@ -19,6 +19,15 @@ buttons that are shown, so there are no gaps. `/traymeister debug` lists every c
 alpha, size and the reason it was or was not collected.
 
 A silent debug snapshot is written to TraymeisterDB.debugLog about 25 s after login and again after the 30 s collection pass. Each run replaces the table (it never appends) and keeps at most 200 lines. Collected buttons are listed first. Map pins and nav dots are left out, with only a count line for them. `/traymeister debug` still prints to chat as well.
+
+## 0.2.2 (Dec 10 2026): placement hooks for Layoutmeister
+
+`TraymeisterAddon.SetPlacement(spec)` places the tray from a layout addon (point, relKey, relPoint,
+x, y, scale, strata); while a spec is set, opening the tray keeps that spot instead of moving it
+beside the minimap. `SetPlacement(nil)` goes back to the default spot.
+`TraymeisterAddon.SetToggleAngle(deg)` moves the minimap toggle for the session without changing
+the saved angle. `TraymeisterAddon.GetFrame("tray" | "trayToggle")` returns the frames.
+With no layout addon, the tray and toggle behave exactly as in 0.2.1.
 
 ## Fix in 0.2.1 (Dec 6 2026)
 

@@ -699,6 +699,10 @@ function BT.PlaceTray()
     if not (tray and mm) then
         return
     end
+    -- 0.2.2: a layout addon placed the tray; keep its spot.
+    if BT.ext and BT.ApplyPlacement() then
+        return
+    end
     local cx = mm:GetCenter()
     local ms = mm:GetEffectiveScale() or 1
     local us = UIParent:GetEffectiveScale() or 1
@@ -712,6 +716,94 @@ function BT.PlaceTray()
         BT.side = "right"
         tray:SetPoint("TOPLEFT", mm, "TOPRIGHT", off, 0)
     end
+end
+
+----------------------------------------------------------------------
+-- 0.2.2: placement from a layout addon (Layoutmeister). With no spec set,
+-- nothing here runs and the tray sits beside the minimap as before.
+----------------------------------------------------------------------
+local STRATA_OK = { BACKGROUND = true, LOW = true, MEDIUM = true, HIGH = true, DIALOG = true,
+    FULLSCREEN = true, FULLSCREEN_DIALOG = true, TOOLTIP = true }
+
+local function relFrame(key)
+    if key == nil or key == "UIParent" then
+        return UIParent
+    end
+    if key == "Minimap" or key == "MinimapCluster" then
+        return rawget(_G, key)
+    end
+    if key == "trayToggle" then
+        return BT.toggle
+    end
+    local qm = rawget(_G, "Questmeister")
+    if type(qm) == "table" and type(qm.Place) == "table" and qm.Place.Get then
+        return qm.Place.Get(key)
+    end
+    return nil
+end
+
+-- Returns true when the spec placed the tray.
+function BT.ApplyPlacement()
+    local tray, spec = BT.tray, BT.ext
+    if not (tray and spec) then
+        return false
+    end
+    if spec.scale then
+        tray:SetScale(spec.scale)
+    end
+    if spec.strata and STRATA_OK[spec.strata] then
+        tray:SetFrameStrata(spec.strata)
+    end
+    if not spec.point then
+        return false
+    end
+    local rel = relFrame(spec.relKey)
+    if not rel then
+        return false
+    end
+    tray:ClearAllPoints()
+    tray:SetPoint(spec.point, rel, spec.relPoint or spec.point, tonumber(spec.x) or 0, tonumber(spec.y) or 0)
+    return true
+end
+
+-- spec = { point, relKey, relPoint, x, y, scale, strata } or nil to go back to the default spot.
+function BT.SetPlacement(spec)
+    if spec ~= nil and type(spec) ~= "table" then
+        return false
+    end
+    if spec and spec.scale and (type(spec.scale) ~= "number" or spec.scale < 0.4 or spec.scale > 2) then
+        return false
+    end
+    BT.ext = spec
+    if BT.tray then
+        if not spec then
+            BT.tray:SetScale(1)
+            BT.tray:SetFrameStrata("DIALOG")
+        end
+        BT.PlaceTray()
+    end
+    return true
+end
+
+-- Angle in degrees for the minimap toggle, or nil for the saved angle. Not written to saved variables.
+function BT.SetToggleAngle(deg)
+    if deg ~= nil and type(deg) ~= "number" then
+        return false
+    end
+    BT.toggleAngle = deg and (deg % 360) or nil
+    if BT.UpdateTogglePosition then
+        BT.UpdateTogglePosition()
+    end
+    return true
+end
+
+function BT.GetFrame(key)
+    if key == "tray" then
+        return BT.tray
+    elseif key == "trayToggle" then
+        return BT.toggle
+    end
+    return nil
 end
 
 function BT.Open()
@@ -1125,7 +1217,7 @@ local function updateTogglePosition()
     if not (t and Minimap) then
         return
     end
-    local a = math.rad(db.angle or 225)
+    local a = math.rad(BT.toggleAngle or db.angle or 225)
     local r = Minimap:GetWidth() / 2 + 4
     local x, y = math.cos(a) * r, math.sin(a) * r
     local shape = type(GetMinimapShape) == "function" and GetMinimapShape() or "ROUND"
@@ -1137,6 +1229,8 @@ local function updateTogglePosition()
     t:ClearAllPoints()
     t:SetPoint("CENTER", Minimap, "CENTER", x, y)
 end
+
+BT.UpdateTogglePosition = updateTogglePosition
 
 local function angleFromCursor()
     local cx, cy = GetCursorPosition()
