@@ -3,7 +3,7 @@
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. No text at the top of the screen.
 local ADDON = "Traymeister"
-local VERSION = "0.2.3"
+local VERSION = "0.2.4"
 
 local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false, locked = {} }
 _G.TraymeisterAddon = BT
@@ -76,6 +76,42 @@ end
 
 local function lower(s)
     return string.lower(tostring(s or ""))
+end
+
+-- Name shown for a button: the frame name without library prefixes and minimap-button suffixes, with any
+-- colour codes removed. Slots are ordered A-Z by this label, ignoring case.
+local function niceName(name)
+    name = tostring(name or "")
+    local n = string.gsub(name, "|c%x%x%x%x%x%x%x%x", "")
+    n = string.gsub(n, "|r", "")
+    n = string.gsub(n, "^LibDBIcon10_", "")
+    n = string.gsub(n, "_?Mini[Mm]ap_?[Bb]utton$", "")
+    n = string.gsub(n, "_", " ")
+    n = string.gsub(n, "^%s+", "")
+    n = string.gsub(n, "%s+$", "")
+    if n == "" then
+        n = name
+    end
+    return n
+end
+
+-- Strict A-Z order on the label, ignoring case. Ties fall back to the lower-case frame name, then to the
+-- exact frame name, so the order never depends on table iteration order.
+local function nameLess(a, b)
+    local la, lb = lower(niceName(a)), lower(niceName(b))
+    if la ~= lb then
+        return la < lb
+    end
+    local ra, rb = lower(a), lower(b)
+    if ra ~= rb then
+        return ra < rb
+    end
+    return tostring(a) < tostring(b)
+end
+
+local function sortNames(names)
+    table.sort(names, nameLess)
+    return names
 end
 
 local db
@@ -576,11 +612,12 @@ local function sortedNames()
     for n in pairs(BT.collected) do
         names[#names + 1] = n
     end
-    table.sort(names, function(a, b)
-        return lower(a) < lower(b)
-    end)
-    return names
+    return sortNames(names)
 end
+
+BT.SortedNames = sortedNames
+BT.NameLess = nameLess
+BT.Label = niceName
 
 -- Hidden from tray ("parked"): still collected and off the ring, but out of the everyday grid.
 local function setParked(rec, on)
@@ -640,7 +677,7 @@ function BT.ReassertAll()
     end
 end
 
--- Grid: live slots A-Z, then (in hide mode) the hidden ones. Slots keep their native 31 px size.
+-- Grid: live slots A-Z by label (ignoring case), then (in hide mode) the hidden ones. Slots keep their native 31 px size.
 function BT.Layout()
     local tray = BT.tray
     if not tray then
@@ -876,16 +913,6 @@ function BT.SlotAction(rec, act)
     elseif act == "menu" then
         BT.ShowMenu(rec)
     end
-end
-
-local function niceName(name)
-    local n = string.gsub(name, "^LibDBIcon10_", "")
-    n = string.gsub(n, "_?Mini[Mm]ap_?[Bb]utton$", "")
-    n = string.gsub(n, "_", " ")
-    if n == "" then
-        n = name
-    end
-    return n
 end
 
 function BT.ShowSlotRing(btn)
@@ -1610,9 +1637,6 @@ local function resolve(arg)
 end
 
 local function joined(t)
-    table.sort(t, function(a, b)
-        return lower(a) < lower(b)
-    end)
     return #t > 0 and table.concat(t, ", ") or "none"
 end
 
@@ -1687,11 +1711,9 @@ function BT.Debug(quiet)
         end
     end
     local got = sortedNames()
-    table.sort(other, function(a, b)
-        return lower(a) < lower(b)
-    end)
+    sortNames(other)
 
-    -- Slot numbers match the tray layout: shown collected buttons, A-Z by name, starting at 1.
+    -- Slot numbers match the tray layout: shown collected buttons, A-Z by label, starting at 1.
     local slots, slot = {}, 0
     for _, n in ipairs(got) do
         local rec = BT.collected[n]
@@ -1799,12 +1821,17 @@ local function slash(msg)
         BT.SetEnabled(false)
         say("off. Buttons are back on the minimap ring.")
     elseif cmd == "list" then
-        local got, left = {}, {}
+        local got, leftNames, left = {}, {}, {}
         for n in pairs(BT.collected) do
             got[#got + 1] = n
         end
-        for n, why in pairs(BT.skipped) do
-            left[#left + 1] = n .. " (" .. why .. ")"
+        for n in pairs(BT.skipped) do
+            leftNames[#leftNames + 1] = n
+        end
+        sortNames(got)
+        sortNames(leftNames)
+        for _, n in ipairs(leftNames) do
+            left[#left + 1] = n .. " (" .. BT.skipped[n] .. ")"
         end
         say("collected (" .. #got .. "): " .. joined(got))
         say("left on the ring (" .. #left .. "): " .. joined(left))
