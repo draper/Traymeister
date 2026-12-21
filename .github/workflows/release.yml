@@ -1,0 +1,194 @@
+# Release Traymeister.
+#
+# A push to main reads "## Version" in Traymeister/Traymeister.toc. When tag v<version> does not
+# exist yet, this run checks the repo, builds and validates the zip, creates the tag and the GitHub
+# release, and uploads the zip to CurseForge (WoW Forever 1.60.1; the project id lives in tools/release_tools.py). When the tag
+# already exists the run ends green and does nothing, so ordinary commits never upload twice.
+#
+# Manual fallback: Actions, Release, Run workflow. Leave the tag empty to release the toc version of
+# the chosen branch, or name an existing tag to rebuild and re-upload it. A tag is only ever created
+# when it is missing.
+
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to rebuild and upload, such as v0.3.0.0. Leave empty to use the toc version of the chosen branch."
+        required: false
+        type: string
+        default: ""
+      curseforge:
+        description: "Upload the zip to CurseForge. Needs secret CURSEFORGE_TOKEN."
+        required: false
+        type: boolean
+        default: true
+      release_type:
+        description: "CurseForge release type."
+        required: false
+        type: choice
+        options:
+          - release
+          - beta
+          - alpha
+        default: release
+
+permissions:
+  contents: write
+
+concurrency:
+  group: traymeister-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+      UPLOAD: ${{ github.event_name == 'push' || github.event.inputs.curseforge == 'true' }}
+      RELEASE_TYPE: ${{ github.event.inputs.release_type || 'release' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Read the version and look for its tag
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag || '' }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          python3 tools/release_tools.py version "$EVENT_NAME" "$INPUT_TAG"
+
+      - name: Stop when there is nothing to release
+        if: steps.ver.outputs.release != 'true'
+        run: echo "Tag ${{ steps.ver.outputs.tag }} already exists. No release."
+
+      - name: Require the CurseForge token
+        if: steps.ver.outputs.release == 'true' && env.UPLOAD == 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "$CURSEFORGE_TOKEN" ]; then
+            echo "Repository secret CURSEFORGE_TOKEN is empty. Add the author upload token (sent as X-Api-Token)."
+            echo "Nothing was tagged, released or uploaded."
+            exit 1
+          fi
+
+      - name: Install Lua 5.1
+        if: steps.ver.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+
+      - name: Run repo checks
+        if: steps.ver.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          python3 tools/precheck.py
+          shopt -s nullglob
+          tests=(tools/test_*.lua)
+          if [ "${#tests[@]}" -eq 0 ]; then
+            echo "No Lua checks matched tools/test_*.lua."
+            exit 1
+          fi
+          for t in "${tests[@]}"; do
+            echo "===== $t ====="
+            lua5.1 "$t" .
+          done
+          echo "Lua checks passed (${#tests[@]} files)."
+
+      - name: Read the changelog section
+        if: steps.ver.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          python3 tools/release_tools.py changelog "${{ steps.ver.outputs.version }}" "$RUNNER_TEMP/changelog.md"
+
+      - name: Build and check the zip
+        id: zip
+        if: steps.ver.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          python3 tools/release_tools.py zip "${{ steps.ver.outputs.version }}"
+
+      - name: Require the CurseForge project id
+        if: steps.ver.outputs.release == 'true' && env.UPLOAD == 'true'
+        run: |
+          set -euo pipefail
+          python3 tools/release_tools.py cf-project
+
+      - name: Look up the CurseForge game version
+        id: cfver
+        if: steps.ver.outputs.release == 'true' && env.UPLOAD == 'true'
+        run: |
+          set -euo pipefail
+          python3 tools/release_tools.py cf-game-version
+
+      - name: Create the tag
+        if: steps.ver.outputs.release == 'true' && steps.ver.outputs.tag_exists != 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${{ steps.ver.outputs.tag }}" -m "Traymeister ${{ steps.ver.outputs.tag }} - Customer Release (CurseForge)" "$GITHUB_SHA"
+          git push origin "refs/tags/${{ steps.ver.outputs.tag }}"
+
+      - name: Create the GitHub release
+        if: steps.ver.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+          ZIP: ${{ steps.zip.outputs.path }}
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/changelog.md"
+          TITLE="Traymeister $VER (Customer Release)"
+          if [ "$RELEASE_TYPE" = "release" ]; then
+            PRE="--prerelease=false"
+            LATEST="--latest"
+          else
+            PRE="--prerelease"
+            LATEST="--latest=false"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES" "$PRE" "$LATEST"
+          else
+            gh release create "$TAG" "$ZIP" --verify-tag --title "$TITLE" --notes-file "$NOTES" "$PRE" "$LATEST"
+          fi
+
+      - name: Upload to CurseForge
+        if: steps.ver.outputs.release == 'true' && env.UPLOAD == 'true'
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          ZIP: ${{ steps.zip.outputs.path }}
+          GAME_VERSION_ID: ${{ steps.cfver.outputs.game_version_id }}
+        run: |
+          set -euo pipefail
+          META="$RUNNER_TEMP/cf-metadata.json"
+          RESP="$RUNNER_TEMP/cf-response.json"
+          python3 tools/release_tools.py cf-metadata "$VER" "$GAME_VERSION_ID" "$RUNNER_TEMP/changelog.md" "$RELEASE_TYPE" "$META"
+          PROJECT_ID=$(python3 tools/release_tools.py cf-project | sed -n 's/^project_id=//p')
+          HTTP=$(curl -sS -o "$RESP" -w "%{http_code}" \
+            -X POST "https://wow.curseforge.com/api/projects/$PROJECT_ID/upload-file" \
+            -H "X-Api-Token: $CURSEFORGE_TOKEN" \
+            -H "Accept: application/json" \
+            -H "User-Agent: Traymeister-release" \
+            -F "file=@$ZIP;type=application/zip" \
+            -F "metadata=<$META")
+          echo "CurseForge HTTP $HTTP"
+          head -c 800 "$RESP"; echo
+          case "$HTTP" in
+            200|201) ;;
+            *) echo "CurseForge upload failed."; exit 1 ;;
+          esac
+          python3 tools/release_tools.py cf-check "$RESP"
