@@ -1,4 +1,4 @@
-# Traymeister 0.2.3
+# Traymeister 0.2.4
 
 Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001).
 A small button on the minimap edge opens and closes the tray. Escape closes it too.
@@ -19,6 +19,10 @@ buttons that are shown, so there are no gaps. `/traymeister debug` lists every c
 alpha, size and the reason it was or was not collected.
 
 A silent debug snapshot is written to TraymeisterDB.debugLog about 25 s after login and again after the 30 s collection pass. Each run replaces the table (it never appends) and keeps at most 200 lines. Collected buttons are listed first. Map pins and nav dots are left out, with only a count line for them. `/traymeister debug` still prints to chat as well.
+
+## 0.2.4 (Dec 2026): tray order by shown name
+
+Slots are ordered A-Z by the shown name (the frame name without the LibDBIcon10_ prefix and the MinimapButton suffix, colour codes removed), ignoring case. Names that match are ordered by frame name, so the order is always the same. There is no manual order or pin: Alt-click hides a slot, and hidden slots follow the shown ones in the same A-Z order. `/traymeister list` and `/traymeister debug` use the same order, and the slot numbers in debug match the tray.
 
 ## 0.2.3 (Dec 2026): first public release
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Traymeister 0.2.4
+
+- Tray buttons are now ordered A to Z by the name you see, ignoring upper and lower case. Before, the order followed the raw frame name, so buttons whose frame names start with a library prefix were all grouped together under L.
+- The same order is used in /traymeister list and /traymeister debug. Buttons with the same name keep a steady order.
+
 ## Traymeister 0.2.3
 
 First release on CurseForge.
