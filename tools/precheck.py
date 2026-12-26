@@ -66,7 +66,7 @@ FORBIDDEN_SEQ = "i" + "nd"
 # --- toc ---------------------------------------------------------------------------------
 toc_text = read(TOC)
 fields = toc_fields(toc_text)
-check(fields.get("Interface") == "16001", "toc Interface is 16001")
+check(fields.get("Interface") == "16001, 16002", "toc Interface is 16001, 16002")
 check(fields.get("Title") == "Traymeister", "toc Title is Traymeister")
 check(fields.get("Author") == "Ed Draper", "toc Author is Ed Draper")
 check(re.fullmatch(r"\d+(?:\.\d+)+", fields.get("Version", "")) is not None, "toc Version is a dotted number")

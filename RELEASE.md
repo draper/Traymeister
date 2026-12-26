@@ -1,6 +1,6 @@
 # Releasing Traymeister
 
-A push to main reads "## Version" in Traymeister/Traymeister.toc. When tag v[version] does not exist yet, the Release workflow checks the repo, runs the Lua tests, builds and validates the zip, creates the tag and the GitHub release, and uploads the zip to CurseForge (WoW Forever 1.60.1). When the tag already exists the run ends green and does nothing.
+A push to main reads "## Version" in Traymeister/Traymeister.toc. When tag v[version] does not exist yet, the Release workflow checks the repo, runs the Python and Lua tests, builds and validates the zip, creates the tag and the GitHub release, and uploads the zip to CurseForge (WoW Forever 1.60.1 and 1.60.2). When the tag already exists the run ends green and does nothing.
 
 ## One-time setup (needs the owner)
 
@@ -13,7 +13,7 @@ A push to main reads "## Version" in Traymeister/Traymeister.toc. When tag v[ver
 
 1. Bump "## Version" in the toc and VERSION at the top of Traymeister/Traymeister.lua (the precheck fails when they differ).
 2. Add a "## Traymeister [version]" section to CHANGELOG.md. Use square brackets, never angle brackets.
-3. Run python3 tools/precheck.py and each tools/test_*.lua with lua5.1 [repo path].
+3. Run python3 tools/precheck.py, python3 tools/test_release_tools.py, and each tools/test_*.lua with lua5.1 [repo path].
 4. Merge to main. The workflow does the rest. To rebuild or re-upload by hand, use Actions, Release, Run workflow.
 
 Local zip check: python3 tools/release_tools.py zip [version] builds Traymeister-[version].zip (only Traymeister/, no tools, no developer README).

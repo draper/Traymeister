@@ -1,5 +1,9 @@
 # Changelog
 
+## Traymeister 0.2.5
+
+- Traymeister now lists WoW Forever 1.60.1 and 1.60.2 as supported game versions. The CurseForge file is tagged for both, so the addon stays current on either client.
+
 ## Traymeister 0.2.4
 
 - Tray buttons are now ordered A to Z by the name you see, ignoring upper and lower case. Before, the order followed the raw frame name, so buttons whose frame names start with a library prefix were all grouped together under L.

@@ -5,8 +5,8 @@
   release_tools.py changelog <version> <out>     write the changelog section for a version
   release_tools.py zip <version>                 build and validate Traymeister-<version>.zip
   release_tools.py cf-project                    fail unless CURSEFORGE_PROJECT holds the numeric project id
-  release_tools.py cf-game-version               look up the WoW Forever 1.60.1 game version id (needs CURSEFORGE_TOKEN)
-  release_tools.py cf-metadata <version> <game-version-id> <changelog-file> <release-type> <out>
+  release_tools.py cf-game-version               look up the WoW Forever game version ids named by the toc (needs CURSEFORGE_TOKEN)
+  release_tools.py cf-metadata <version> <game-version-ids> <changelog-file> <release-type> <out>
   release_tools.py cf-check <response-file>      fail unless the upload response holds a file id
 """
 import json
@@ -24,6 +24,12 @@ TOC = pathlib.Path("Traymeister/Traymeister.toc")
 CURSEFORGE_PROJECT = "1890922"
 FOREVER_TYPE_ID = 88568
 RETAIL_TYPE_ID = 517
+# Interface number -> (CurseForge game version name, expected Forever game version id).
+FOREVER_GAME_VERSIONS = {
+    16001: ("1.60.1", 17053),
+    16002: ("1.60.2", 17629),
+}
+# Kept so older notes that mention the 1.60.1 constants still match this file.
 EXPECTED_VERSION_ID = 17053
 GAME_VERSION_NAME = "1.60.1"
 API = "https://wow.curseforge.com/api"
@@ -46,6 +52,94 @@ def toc_version():
     if not re.fullmatch(r"\d+(?:\.\d+)+", version):
         die("## Version %r is not a dotted number." % version)
     return version
+
+
+def toc_interfaces(text=None):
+    """Return the Interface numbers from a toc, in the order they are listed."""
+    source = toc_text() if text is None else text
+    match = re.search(r"^## Interface:[ \t]*(.+)$", source, re.M)
+    if not match:
+        die("The toc has no ## Interface line.")
+    raw = match.group(1).strip()
+    parts = [part.strip() for part in raw.split(",")]
+    if not parts or any(part == "" for part in parts):
+        die("The toc ## Interface line is empty or has an empty entry.")
+    interfaces = []
+    for part in parts:
+        if not re.fullmatch(r"\d+", part):
+            die("Interface value %r is not a number." % part)
+        interfaces.append(int(part))
+    if len(interfaces) != len(set(interfaces)):
+        die("The toc ## Interface line lists the same number twice.")
+    return interfaces
+
+
+def interface_game_name(iface):
+    return "%d.%d.%d" % (iface // 10000, (iface // 100) % 100, iface % 100)
+
+
+def parse_game_version_ids(raw):
+    """Accept one id or a comma-separated list. Empty pieces are refused."""
+    text = "" if raw is None else str(raw).strip()
+    if not text:
+        die("No CurseForge game version id was given.")
+    parts = [part.strip() for part in text.split(",")]
+    if any(part == "" for part in parts):
+        die("Game version id list %r has an empty entry." % raw)
+    ids = []
+    for part in parts:
+        if not re.fullmatch(r"\d+", part):
+            die("Game version id %r is not a number." % part)
+        value = int(part)
+        if value <= 0:
+            die("Game version id %r is not a positive number." % part)
+        ids.append(value)
+    if len(ids) != len(set(ids)):
+        die("Game version id list %r repeats an id." % raw)
+    return ids
+
+
+def game_version_rows(data):
+    rows = data if isinstance(data, list) else next((data[k] for k in ("data", "gameVersions", "versions") if isinstance(data.get(k), list)), None)
+    if rows is None:
+        die("The game version list was not a list.")
+    return rows
+
+
+def forever_id_for_name(rows, name):
+    matches = []
+    for row in rows:
+        if str(row.get("name") or "") == name:
+            matches.append((as_int(row.get("id")), as_int(row.get("gameVersionTypeID", row.get("gameVersionTypeId")))))
+    print("Rows named %s: %s" % (name, matches))
+    forever = [vid for vid, type_id in matches if type_id == FOREVER_TYPE_ID and vid]
+    if not forever and any(type_id == RETAIL_TYPE_ID for _vid, type_id in matches):
+        die("Only Retail rows matched %s. Refusing to upload." % name)
+    if len(forever) != 1:
+        die("Need exactly one Forever row (type %d) named %s, saw %d." % (FOREVER_TYPE_ID, name, len(forever)))
+    return forever[0]
+
+
+def resolve_forever_game_versions(interfaces, rows):
+    """Map toc Interface numbers to Forever CurseForge ids, checking the known ids."""
+    resolved = []
+    for iface in interfaces:
+        name = interface_game_name(iface)
+        if name == "12.2.0":
+            die("Refusing Retail game version 12.2.0. Nothing was sent.")
+        expected = FOREVER_GAME_VERSIONS.get(iface)
+        if expected is None:
+            die("Interface %s maps to game version %s, which this workflow does not upload." % (iface, name))
+        expected_name, expected_id = expected
+        if name != expected_name:
+            die("Interface %s maps to game version %s, but the known Forever name is %s." % (iface, name, expected_name))
+        found_id = forever_id_for_name(rows, name)
+        if found_id != expected_id:
+            die("Game version %s now has id %s, not the expected %d. Check the id before uploading." % (name, found_id, expected_id))
+        resolved.append(found_id)
+    if not resolved:
+        die("The toc named no Forever game versions.")
+    return resolved
 
 
 def tag_exists(tag):
@@ -185,32 +279,11 @@ def as_int(value):
 
 
 def cmd_cf_game_version():
-    match = re.search(r"^## Interface:[ \t]*(\d+)", toc_text(), re.M)
-    if not match:
-        die("The toc has no ## Interface line.")
-    iface = int(match.group(1))
-    name = "%d.%d.%d" % (iface // 10000, (iface // 100) % 100, iface % 100)
-    if name == "12.2.0":
-        die("Refusing Retail game version 12.2.0. Nothing was sent.")
-    if name != GAME_VERSION_NAME:
-        die("Interface %s maps to game version %s, but this workflow uploads %s only." % (iface, name, GAME_VERSION_NAME))
+    interfaces = toc_interfaces()
     data = cf_request("/game/versions")
-    rows = data if isinstance(data, list) else next((data[k] for k in ("data", "gameVersions", "versions") if isinstance(data.get(k), list)), None)
-    if rows is None:
-        die("The game version list was not a list.")
-    matches = []
-    for row in rows:
-        if str(row.get("name") or "") == name:
-            matches.append((as_int(row.get("id")), as_int(row.get("gameVersionTypeID", row.get("gameVersionTypeId")))))
-    print("Rows named %s: %s" % (name, matches))
-    forever = [vid for vid, type_id in matches if type_id == FOREVER_TYPE_ID and vid]
-    if not forever and any(type_id == RETAIL_TYPE_ID for _vid, type_id in matches):
-        die("Only Retail rows matched %s. Refusing to upload." % name)
-    if len(forever) != 1:
-        die("Need exactly one Forever row (type %d) named %s, saw %d." % (FOREVER_TYPE_ID, name, len(forever)))
-    if forever[0] != EXPECTED_VERSION_ID:
-        die("Game version %s now has id %s, not the expected %d. Check the id before uploading." % (name, forever[0], EXPECTED_VERSION_ID))
-    emit([("game_version_id", str(forever[0]))])
+    ids = resolve_forever_game_versions(interfaces, game_version_rows(data))
+    joined = ",".join(str(vid) for vid in ids)
+    emit([("game_version_id", joined), ("game_version_ids", joined)])
 
 
 def cmd_cf_project():
@@ -222,12 +295,13 @@ def cmd_cf_project():
 def cmd_cf_metadata(version, game_version_id, changelog_file, release_type, out):
     if release_type not in ("release", "beta", "alpha"):
         die("releaseType must be release, beta or alpha, not %r." % release_type)
+    ids = parse_game_version_ids(game_version_id)
     meta = {
         "changelog": pathlib.Path(changelog_file).read_text(encoding="utf-8"),
         "changelogType": "markdown",
         "displayName": "Traymeister %s" % version,
         "releaseType": release_type,
-        "gameVersions": [int(game_version_id)],
+        "gameVersions": ids,
     }
     pathlib.Path(out).write_text(json.dumps(meta), encoding="utf-8")
     print("CurseForge metadata: displayName=%s releaseType=%s gameVersions=%s changelogType=markdown (%d changelog characters)"
