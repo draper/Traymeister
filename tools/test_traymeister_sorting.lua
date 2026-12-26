@@ -1,4 +1,4 @@
--- Stubbed Lua 5.1 test for Traymeister 0.2.4: tray buttons are ordered A-Z by shown name, ignoring case.
+-- Stubbed Lua 5.1 test for Traymeister 0.2.5: tray buttons are ordered A-Z by shown name, ignoring case.
 -- Usage: lua5.1 tools/test_traymeister_sorting.lua <repo>. Not installed with the addon.
 local REPO = arg[1] or "."
 local S = dofile(REPO .. "/tools/place_stubs.lua")

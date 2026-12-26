@@ -2,7 +2,7 @@
 #
 # A push to main reads "## Version" in Traymeister/Traymeister.toc. When tag v<version> does not
 # exist yet, this run checks the repo, builds and validates the zip, creates the tag and the GitHub
-# release, and uploads the zip to CurseForge (WoW Forever 1.60.1; the project id lives in tools/release_tools.py). When the tag
+# release, and uploads the zip to CurseForge (WoW Forever 1.60.1 and 1.60.2; the project id lives in tools/release_tools.py). When the tag
 # already exists the run ends green and does nothing, so ordinary commits never upload twice.
 #
 # Manual fallback: Actions, Release, Run workflow. Leave the tag empty to release the toc version of
@@ -94,6 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/precheck.py
+          python3 tools/test_release_tools.py
           shopt -s nullglob
           tests=(tools/test_*.lua)
           if [ "${#tests[@]}" -eq 0 ]; then
@@ -125,7 +126,7 @@ jobs:
           set -euo pipefail
           python3 tools/release_tools.py cf-project
 
-      - name: Look up the CurseForge game version
+      - name: Look up the CurseForge game versions
         id: cfver
         if: steps.ver.outputs.release == 'true' && env.UPLOAD == 'true'
         run: |
@@ -171,7 +172,7 @@ jobs:
         env:
           VER: ${{ steps.ver.outputs.version }}
           ZIP: ${{ steps.zip.outputs.path }}
-          GAME_VERSION_ID: ${{ steps.cfver.outputs.game_version_id }}
+          GAME_VERSION_ID: ${{ steps.cfver.outputs.game_version_ids || steps.cfver.outputs.game_version_id }}
         run: |
           set -euo pipefail
           META="$RUNNER_TEMP/cf-metadata.json"

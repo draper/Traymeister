@@ -3,7 +3,7 @@
 -- compact tray. One small button on the minimap edge opens and closes the tray.
 -- C_Timer only (no per-frame scripts). Never opens the world map. No text at the top of the screen.
 local ADDON = "Traymeister"
-local VERSION = "0.2.4"
+local VERSION = "0.2.5"
 
 local BT = { collected = {}, order = {}, skipped = {}, seen = {}, internal = false, locked = {} }
 _G.TraymeisterAddon = BT

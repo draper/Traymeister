@@ -1,6 +1,6 @@
-# Traymeister 0.2.4
+# Traymeister 0.2.5
 
-Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001).
+Traymeister gathers addon minimap buttons into one compact tray for WoW Forever (Interface 16001 and 16002).
 A small button on the minimap edge opens and closes the tray. Escape closes it too.
 Left-drag the button, or right-click it and click again, to move it around the ring.
 
@@ -19,6 +19,10 @@ buttons that are shown, so there are no gaps. `/traymeister debug` lists every c
 alpha, size and the reason it was or was not collected.
 
 A silent debug snapshot is written to TraymeisterDB.debugLog about 25 s after login and again after the 30 s collection pass. Each run replaces the table (it never appends) and keeps at most 200 lines. Collected buttons are listed first. Map pins and nav dots are left out, with only a count line for them. `/traymeister debug` still prints to chat as well.
+
+## 0.2.5 (Dec 2026): WoW Forever 1.60.2
+
+The toc lists Interface 16001 and 16002, so the addon stays current on WoW Forever 1.60.1 and 1.60.2. CurseForge uploads are tagged for both game versions.
 
 ## 0.2.4 (Dec 2026): tray order by shown name
 
